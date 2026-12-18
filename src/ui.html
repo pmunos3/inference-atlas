@@ -53,6 +53,8 @@
   .legend { display: flex; gap: 14px; align-items: center; padding: 2px 24px 0; color: var(--muted); font-size: 11px; font-family: var(--mono); }
   .legend .dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; margin-right: 4px; vertical-align: -1px; }
   #views { display: flex; gap: 4px; }
+  #nodes { display: flex; gap: 4px; padding-right: 10px; margin-right: 2px; border-right: 1px solid var(--border); }
+  .nodebtn.err { opacity: 0.55; }
 </style>
 </head>
 <body>
@@ -62,6 +64,7 @@
   <span class="badge" id="tps-badge" style="display:none" title="measured decode rate (probe transaction)"></span>
   <span class="badge" id="fleet-badge" style="display:none" title="remote fleet (SSH-probed)"></span>
   <div class="controls">
+    <span id="nodes" style="display:none"></span>
     <span id="views">
       <button id="btn-layout" class="active">Layout</button>
       <button id="btn-inference">Inference</button>
@@ -115,12 +118,66 @@ function tip(node, text) {
   node.addEventListener("mouseleave", () => { tooltip.style.display = "none"; });
 }
 
+// ---- remote node tabs ----
+let node = "local";
+let nodeList = [];
+function syncNodeUI() {
+  for (const b of document.querySelectorAll("#nodes .nodebtn")) b.classList.toggle("active", b.dataset.id === node);
+}
+async function loadNodes() {
+  try { nodeList = (await fetch("/api/nodes").then(r => r.json())).nodes || []; }
+  catch { nodeList = []; }
+  const wrap = document.getElementById("nodes");
+  if (nodeList.length < 2) { wrap.style.display = "none"; return; }
+  wrap.style.display = "";
+  wrap.innerHTML = "";
+  for (const n of nodeList) {
+    const b = document.createElement("button");
+    b.className = "nodebtn";
+    b.dataset.id = n.id;
+    b.textContent = n.name;
+    b.onclick = () => setNode(n.id);
+    wrap.appendChild(b);
+  }
+  syncNodeUI();
+  refreshNodeStatus();
+}
+function refreshNodeStatus() {
+  fetch("/api/nodes").then(r => r.json()).then((d) => {
+    for (const n of (d.nodes || [])) {
+      const b = document.querySelector('#nodes .nodebtn[data-id="' + CSS.escape(n.id) + '"]');
+      if (!b) continue;
+      if (n.local) { b.classList.remove("err"); b.textContent = n.name; b.title = "this machine"; }
+      else {
+        const bad = n.ok === false;
+        b.classList.toggle("err", bad);
+        b.textContent = n.name + (bad ? " \u2717" : "");
+        b.title = bad ? ((n.error || "unreachable") + " \u2014 " + n.url) : n.url;
+      }
+    }
+  }).catch(() => {});
+}
+function setNode(id) {
+  node = id;
+  try { localStorage.setItem("atlas-node", id); } catch {}
+  syncNodeUI();
+  refresh();
+}
+function showNodeError(msg) {
+  svg.innerHTML = "";
+  const t = el("text", { x: 24, y: 64, "font-size": 14, fill: "var(--muted)", "font-family": "var(--mono)" }, svg);
+  t.textContent = "node unreachable \u2014 " + (msg || "");
+  document.getElementById("subtitle").textContent = "node offline \u00b7 " + (msg || "");
+}
+
 async function refresh() {
+  const qs = node && node !== "local" ? "?node=" + encodeURIComponent(node) : "";
   try {
     const [s, l] = await Promise.all([
-      fetch("/api/snapshot").then(r => r.json()),
-      fetch("/api/layout").then(r => r.json()),
+      fetch("/api/snapshot" + qs).then(r => r.json()),
+      fetch("/api/layout" + qs).then(r => r.json()),
     ]);
+    if (s && s.error) { showNodeError(s.error); return; }
     snap = s; layout = l;
     render();
   } catch (e) { /* keep last good render */ }
@@ -504,12 +561,20 @@ el("rect", { x: 3, width: 3, height: 6, fill: "var(--sand)" }, pat);
   } catch {}
   theme = saved ?? configured;
   await applyTheme();
-  // deep link: /?view=inference opens the inference view directly
-  if (new URLSearchParams(location.search).get("view") === "inference") setView("inference");
+  // deep links: /?view=inference and /?node=<id>
+  const qp = new URLSearchParams(location.search);
+  if (qp.get("view") === "inference") setView("inference");
+  await loadNodes();
+  let want = qp.get("node");
+  if (!want) { try { want = localStorage.getItem("atlas-node"); } catch {} }
+  if (want && nodeList.some((n) => n.id === want)) node = want;
+  else { const fr = nodeList.find((n) => !n.local); if (fr) node = fr.id; } // mirror remote node by default
+  syncNodeUI();
+  refresh();
+  setInterval(refreshNodeStatus, 5000);
 })();
 
 setInterval(refresh, 1000);
-refresh();
 </script>
 </body>
 </html>

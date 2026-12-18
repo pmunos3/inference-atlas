@@ -46,6 +46,11 @@ mode recolors everything from your live `colors.toml` (gpuwatch-style).
   gpuwatch-style (`ssh -o BatchMode=yes … nvidia-smi`) and its GPUs join the
   pool with a host badge, next to a per-host reachability strip. Unreachable
   hosts degrade to an error entry — never a failed snapshot. Results cache 15 s.
+- **Multi-node mirroring:** `node_urls` lists other atlas instances
+  (`"name=http://host:port"`); each becomes a node tab in the header. The
+  server proxies the selected node's snapshot/layout (`?node=<id>`), so one
+  window can mirror a remote system while keeping the local node as its own
+  tab. Unknown or unreachable nodes degrade to an error tab, never a crash.
 - **Degrades gracefully:** missing `dmidecode`, no NVIDIA, no engine, no `lsblk`
   all render placeholders instead of crashing.
 
@@ -81,6 +86,7 @@ theme = "auto"                   # auto | claude | omarchy | dark
 token_probe_s = 10               # seconds between tok/s probe transactions; 0 = off
 gpu_display_names = []            # extra substrings marking a GPU as display/OS-only
 remote_hosts = []                 # SSH aliases probed gpuwatch-style for remote GPUs
+node_urls = []                    # other atlas instances to mirror as node tabs: "name=http://host:port"
 bind = "127.0.0.1"               # set to "0.0.0.0" or a tailnet IP to expose the UI
 open = true
 ```

@@ -77,6 +77,41 @@ export function startServer(cfg: AtlasConfig = loadConfig()): ServerHandles {
 
   const effectiveDemo = () => demoOverride ?? cfg.demo;
 
+  // Remote atlas nodes mirrored as switchable tabs. Each entry is
+  // "name=http://host:port" or a bare URL; id derives from the name.
+  const nodes: { id: string; name: string; url: string; snap: Snapshot | null; err: string | null; ok: boolean; lastFetch: number }[] = [];
+  const seenIds = new Set<string>();
+  for (let i = 0; i < cfg.nodeUrls.length; i++) {
+    const entry = cfg.nodeUrls[i];
+    const m = entry.match(/^(.*?)\s*=\s*(https?:\/\/\S+)$/);
+    let name: string, url: string;
+    if (m) { name = m[1].trim(); url = m[2].trim(); }
+    else { url = entry.trim(); try { name = new URL(url).hostname; } catch { name = entry.trim(); } }
+    const baseId = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "node-" + i;
+    let id = baseId; let k = 0;
+    while (seenIds.has(id)) { id = baseId + "-" + (++k); }
+    seenIds.add(id);
+    nodes.push({ id, name, url, snap: null, err: null, ok: false, lastFetch: 0 });
+  }
+  const NODE_TTL_MS = 1500;
+  const fetchNode = async (n: (typeof nodes)[number]) => {
+    const now = Date.now();
+    if (n.snap && now - n.lastFetch < NODE_TTL_MS) return n;
+    n.lastFetch = now;
+    try {
+      const ctrl = new AbortController();
+      const to = setTimeout(() => ctrl.abort(), 4000);
+      const r = await fetch(n.url + "/api/snapshot", { signal: ctrl.signal });
+      clearTimeout(to);
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      n.snap = (await r.json()) as Snapshot;
+      n.err = null; n.ok = true;
+    } catch (e) {
+      n.err = e instanceof Error ? e.message : String(e); n.ok = false;
+    }
+    return n;
+  };
+
   const poll = async () => {
     if (polling) return;
     polling = true;
@@ -96,13 +131,38 @@ export function startServer(cfg: AtlasConfig = loadConfig()): ServerHandles {
   const server = Bun.serve({
     port: cfg.port,
     hostname: cfg.bind,
-    fetch(req) {
+    async fetch(req) {
       const url = new URL(req.url);
+      if (url.pathname === "/api/nodes") {
+        for (const n of nodes) void fetchNode(n); // keep status fresh; never block the response
+        return Response.json({
+          nodes: [
+            { id: "local", name: hostname(), local: true },
+            ...nodes.map((n) => ({ id: n.id, name: n.name, local: false, url: n.url, ok: n.ok, error: n.err })),
+          ],
+        });
+      }
       if (url.pathname === "/api/snapshot") {
-        return Response.json(latest ?? EMPTY_SNAPSHOT(cfg.demo));
+        const nodeId = url.searchParams.get("node");
+        if (!nodeId || nodeId === "local") {
+          return Response.json(latest ?? EMPTY_SNAPSHOT(cfg.demo));
+        }
+        const n = nodes.find((x) => x.id === nodeId);
+        if (!n) return Response.json({ error: "unknown node" }, { status: 404 });
+        const f = await fetchNode(n);
+        if (!f.snap) return Response.json({ error: f.err ?? "unreachable", host: n.name }, { status: 502 });
+        return Response.json(f.snap);
       }
       if (url.pathname === "/api/layout") {
-        return Response.json(latest ? computeLayout(latest) : { width: 1280, height: 860, cards: [], traces: [] });
+        const nodeId = url.searchParams.get("node");
+        if (!nodeId || nodeId === "local") {
+          return Response.json(latest ? computeLayout(latest) : { width: 1280, height: 860, cards: [], traces: [] });
+        }
+        const n = nodes.find((x) => x.id === nodeId);
+        if (!n) return new Response("unknown node", { status: 404 });
+        const f = await fetchNode(n);
+        if (!f.snap) return Response.json({ error: f.err ?? "unreachable" }, { status: 502 });
+        return Response.json(computeLayout(f.snap));
       }
       if (url.pathname === "/api/theme") {
         return Response.json(resolveTheme(cfg));
