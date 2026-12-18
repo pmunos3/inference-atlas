@@ -1,5 +1,7 @@
 // Shared data types for Inference Atlas snapshots.
 
+export type GpuRole = "inference" | "display";
+
 export interface GpuInfo {
   index: number;
   vendor: "nvidia" | "amd" | "intel" | "unknown";
@@ -12,6 +14,10 @@ export interface GpuInfo {
   powerLimitW: number | null;
   pcieGen: number | null;
   pcieWidth: number | null;
+  /** true when this GPU drives a display (nvidia-smi display_active / sysfs). */
+  displayActive: boolean | null;
+  /** "display" = OS/desktop use only; "inference" = LLM workload. */
+  role: GpuRole;
 }
 
 export interface CoreLoad {
@@ -101,7 +107,7 @@ export interface Snapshot {
 
 export interface CardLayout {
   id: string;
-  kind: "gpu" | "cpu" | "mem" | "disk";
+  kind: "gpu" | "gpu-display" | "cpu" | "mem" | "disk";
   x: number;
   y: number;
   w: number;

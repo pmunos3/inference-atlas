@@ -27,6 +27,112 @@ function mb(n: number): number {
   return Math.round(n / (1024 * 1024));
 }
 
+// ---------------------------------------------------------------------------
+// Token-rate measurement: these engines expose no token counters over plain
+// HTTP (llama.cpp /metrics needs --metrics, ollama has none here), so Atlas
+// measures throughput itself with a tiny probe transaction every
+// tokenProbeS seconds. Fire-and-forget: results land in EngineInfo.tokensSec
+// on a later poll. Ollama returns exact eval_count/eval_duration; for
+// OpenAI-compatible servers we time wall clock against usage tokens.
+// ---------------------------------------------------------------------------
+
+const PROBE_PROMPT = "The quick brown fox";
+const PROBE_TOKENS = 24;
+const PROBE_TIMEOUT_MS = 30_000;
+
+interface ProbeState {
+  tokensSec: number | null;
+  ts: number;
+  inFlight: boolean;
+  nextDue: number;
+}
+
+const probeState = new Map<string, ProbeState>();
+let probeIntervalS = 0;
+
+export function setProbeInterval(sec: number): void {
+  probeIntervalS = sec;
+}
+
+async function runProbe(base: string, kind: string, model: string): Promise<number | null> {
+  const t0 = Date.now();
+  if (kind === "ollama") {
+    const res = await fetch(`${base}/api/generate`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model,
+        prompt: PROBE_PROMPT,
+        stream: false,
+        options: { num_predict: PROBE_TOKENS, temperature: 0 },
+      }),
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+    });
+    if (!res.ok) return null;
+    const j = (await res.json()) as { eval_count?: number; eval_duration?: number };
+    const ms = Date.now() - t0;
+    if (j.eval_count && j.eval_duration && j.eval_duration > 0) return j.eval_count / (j.eval_duration / 1e9);
+    if (j.eval_count && ms > 0) return (j.eval_count * 1000) / ms;
+    return null;
+  }
+  // OpenAI-compatible: llama.cpp, vLLM, LM Studio. llama.cpp ignores the
+  // model name and serves its loaded model.
+  const res = await fetch(`${base}/v1/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      model: "atlas-probe",
+      prompt: PROBE_PROMPT,
+      max_tokens: PROBE_TOKENS,
+      stream: false,
+      temperature: 0,
+    }),
+    signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+  });
+  if (!res.ok) return null;
+  const j = (await res.json()) as { usage?: { completion_tokens?: number } };
+  const ms = Date.now() - t0;
+  const n = j.usage?.completion_tokens;
+  if (n && ms > 0) return (n * 1000) / ms;
+  return null;
+}
+
+/** Kick a probe transaction for an engine if due. Never throws, never awaits. */
+export function probeEngine(e: EngineInfo): void {
+  if (probeIntervalS <= 0) return;
+  if (!e.online || e.models.length === 0) return;
+  if (e.url.startsWith("demo://")) return;
+  let st = probeState.get(e.url);
+  if (!st) {
+    st = { tokensSec: null, ts: 0, inFlight: false, nextDue: 0 };
+    probeState.set(e.url, st);
+  }
+  const now = Date.now();
+  if (st.inFlight || now < st.nextDue) return;
+  const intervalMs = probeIntervalS * 1000;
+  if (st.ts > 0 && now - st.ts < intervalMs) return;
+  st.inFlight = true;
+  const base = e.url.replace(/\/+$/, "");
+  const model = e.models[0].name;
+  runProbe(base, e.kind, model)
+    .then((tps) => {
+      st.tokensSec = tps !== null ? Math.round(tps * 10) / 10 : null;
+    })
+    .catch(() => {
+      st.tokensSec = null;
+    })
+    .finally(() => {
+      st.inFlight = false;
+      st.ts = Date.now();
+      // stagger engines so probes don't pile up on the same host
+      st.nextDue = Date.now() + ((e.url.length * 91) % Math.max(1, Math.floor(intervalMs / 2)));
+    });
+}
+
+export function probedTokensSec(url: string): number | null {
+  return probeState.get(url)?.tokensSec ?? null;
+}
+
 async function probeOllama(base: string): Promise<EngineInfo | null> {
   const ps = await getJson(`${base}/api/ps`);
   if (!ps || !Array.isArray(ps.models)) return null;
@@ -120,6 +226,11 @@ export async function detectEngines(urls: string[]): Promise<EngineInfo[]> {
       if (openai) return void results.push(openai);
     }),
   );
+  for (const e of results) {
+    // prefer native metrics; fall back to our own probe measurement
+    if (e.tokensSec === null) e.tokensSec = probedTokensSec(e.url);
+    probeEngine(e); // fire-and-forget; updates tokensSec for later polls
+  }
   return results;
 }
 

@@ -11,6 +11,10 @@ export interface AtlasConfig {
   engineUrls: string[];
   modelDirs: string[];
   theme: "claude" | "omarchy" | "auto";
+  /** Seconds between token-rate probe transactions per engine. 0 = off. */
+  tokenProbeS: number;
+  /** Extra substrings that mark a GPU as display/OS-only. */
+  gpuDisplayNames: string[];
 }
 
 export const DEFAULT_CONFIG: AtlasConfig = {
@@ -30,6 +34,8 @@ export const DEFAULT_CONFIG: AtlasConfig = {
     "/srv/models",
   ],
   theme: "auto",
+  tokenProbeS: 10,
+  gpuDisplayNames: [],
 };
 
 export function configPath(): string {
@@ -111,6 +117,8 @@ export function loadConfig(): AtlasConfig {
     if (typeof t.theme === "string") cfg.theme = t.theme as AtlasConfig["theme"];
     if (Array.isArray(t.engine_urls)) cfg.engineUrls = (t.engine_urls as string[]).map(String);
     if (Array.isArray(t.model_dirs)) cfg.modelDirs = (t.model_dirs as string[]).map(expandTilde);
+    if (typeof t.token_probe_s === "number") cfg.tokenProbeS = Math.min(3600, Math.max(0, t.token_probe_s));
+    if (Array.isArray(t.gpu_display_names)) cfg.gpuDisplayNames = (t.gpu_display_names as string[]).map(String);
   } catch {
     // fall back to defaults on parse errors
   }

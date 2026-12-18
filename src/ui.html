@@ -41,9 +41,9 @@
   .card-rect { fill: var(--card); stroke: var(--border); stroke-width: 1; rx: 14; }
   .card-title { font-family: var(--serif); font-size: 15px; font-weight: 600; fill: var(--text); }
   .stat-line { font-family: var(--mono); font-size: 11px; fill: var(--muted); }
-  .trace { fill: none; stroke-width: 2; stroke-dasharray: 6 6; }
-  .trace.idle { stroke-dasharray: none; opacity: 0.4; }
-  .trace-label { font-size: 10px; fill: var(--muted); font-family: var(--mono); }
+  .trace { fill: none; stroke-width: 2.25; stroke-dasharray: 7 5; }
+  .trace.idle { stroke-dasharray: none; opacity: 0.35; }
+  .trace-label { font-size: 10.5px; fill: var(--text); font-family: var(--mono); opacity: 0.9; }
   .tooltip {
     position: fixed; pointer-events: none; background: var(--card); border: 1px solid var(--border);
     border-radius: 10px; padding: 8px 12px; font-family: var(--mono); font-size: 11px;
@@ -59,22 +59,22 @@
 <header>
   <h1>Inference Atlas</h1>
   <span class="subtitle" id="subtitle">connecting…</span>
-  <span class="badge" id="tps-badge" style="display:none"></span>
+  <span class="badge" id="tps-badge" style="display:none" title="measured decode rate (probe transaction)"></span>
   <div class="controls">
     <span id="views">
       <button id="btn-layout" class="active">Layout</button>
       <button id="btn-inference">Inference</button>
     </span>
-    <button id="btn-theme" title="Toggle Claude / Omarchy / dark">theme</button>
+    <button id="btn-theme" title="Cycle Claude / Omarchy / dark">theme</button>
     <button id="btn-demo" title="Simulation mode">demo</button>
     <button id="btn-export" title="Download snapshot JSON">export</button>
   </div>
 </header>
 <div class="legend" id="legend">
-  <span><span class="dot" style="background:#B8B2A7"></span>disk</span>
-  <span><span class="dot" style="background:#C9A87C"></span>RAM</span>
-  <span><span class="dot" style="background:#D97757"></span>VRAM</span>
-  <span><span class="dot" style="background:repeating-linear-gradient(45deg,#D97757,#D97757 3px,#C9A87C 3px,#C9A87C 6px)"></span>split</span>
+  <span><span class="dot" style="background:var(--grey)"></span>disk</span>
+  <span><span class="dot" style="background:var(--sand)"></span>RAM</span>
+  <span><span class="dot" style="background:var(--accent)"></span>VRAM</span>
+  <span><span class="dot" style="background:repeating-linear-gradient(45deg,var(--accent),var(--accent) 3px,var(--sand) 3px,var(--sand) 6px)"></span>split</span>
 </div>
 <div id="stage"><svg id="svg" xmlns="http://www.w3.org/2000/svg"></svg></div>
 <div class="tooltip" id="tooltip"></div>
@@ -86,7 +86,9 @@ const NS = "http://www.w3.org/2000/svg";
 let snap = null, layout = null, view = "layout", theme = "claude", demoMode = false;
 let particles = [];
 
-const COLORS = { disk: "#B8B2A7", ram: "#C9A87C", vram: "#D97757", text: null };
+// semantic trace colors from the layout map onto theme variables
+const TRACE_VAR = { "#D97757": "var(--accent)", "#C9A87C": "var(--sand)", "#8A8578": "var(--muted)" };
+const traceColor = (hex) => TRACE_VAR[hex] ?? hex;
 
 function el(tag, attrs, parent) {
   const e = document.createElementNS(NS, tag);
@@ -98,6 +100,9 @@ function fmtGB(bytes) {
   if (bytes == null) return "—";
   const gb = bytes / 1e9;
   return gb >= 1000 ? (gb / 1000).toFixed(1) + " TB" : gb >= 1 ? gb.toFixed(1) + " GB" : (bytes / 1e6).toFixed(0) + " MB";
+}
+function shortGpuName(n) {
+  return String(n).replace(/^NVIDIA GeForce /, "").replace(/^NVIDIA /, "").replace(" (demo)", "");
 }
 function tip(node, text) {
   node.addEventListener("mousemove", (ev) => {
@@ -126,6 +131,7 @@ function render() {
   svg.setAttribute("height", layout.height);
   svg.setAttribute("viewBox", `0 0 ${layout.width} ${layout.height}`);
   svg.innerHTML = "";
+  svg.appendChild(defs);
   particles = [];
   drawTraces();
   for (const c of layout.cards) drawCard(c);
@@ -137,13 +143,18 @@ function render() {
 function drawTraces() {
   const g = el("g", {}, svg);
   for (const t of layout.traces) {
-    const p = el("path", { d: t.d, class: "trace" + (t.active ? "" : " idle"), stroke: t.color }, g);
+    const col = traceColor(t.color);
+    const p = el("path", { d: t.d, class: "trace" + (t.active ? "" : " idle"), stroke: col }, g);
+    // label pill at the path midpoint: readable on any theme
     const mid = p.getPointAtLength(p.getTotalLength() / 2);
-    el("text", { x: mid.x, y: mid.y - 8, "text-anchor": "middle", class: "trace-label" }, g).textContent = t.label;
+    const lw = t.label.length * 6.6 + 14;
+    el("rect", { x: mid.x - lw / 2, y: mid.y - 9.5, width: lw, height: 19, rx: 9.5,
+      fill: "var(--card)", stroke: "var(--border)", "stroke-width": 1 }, g);
+    el("text", { x: mid.x, y: mid.y + 4, "text-anchor": "middle", class: "trace-label" }, g).textContent = t.label;
     if (t.active) {
       const n = Math.max(2, Math.round(t.speed * 6));
       for (let i = 0; i < n; i++) {
-        const dot = el("circle", { r: 3, fill: t.color, opacity: 0.9 }, g);
+        const dot = el("circle", { r: 3.25, fill: col, opacity: 0.95 }, g);
         particles.push({ node: dot, path: p, len: p.getTotalLength(), t: i / n, speed: 0.15 + t.speed * 0.5 });
       }
     }
@@ -177,6 +188,18 @@ function bar(x, y, w, h, segments) {
   return g;
 }
 
+function gpuRole(g) {
+  return g.role ?? (/quadro|t400|uhd|iris|vega/i.test(g.name) ? "display" : "inference");
+}
+
+// The engine the atlas tracks: the one holding the largest model file
+// (primary workload wins over incidental loaded models).
+function pickEngine() {
+  const withModels = snap.engines.filter((e) => e.models.length > 0);
+  if (!withModels.length) return null;
+  return withModels.slice().sort((a, b) => (b.models[0].sizeBytes ?? 0) - (a.models[0].sizeBytes ?? 0))[0];
+}
+
 function drawCard(c) {
   const g = el("g", {}, svg);
   el("rect", { x: c.x, y: c.y, width: c.w, height: c.h, class: "card-rect", rx: 14 }, g);
@@ -185,34 +208,38 @@ function drawCard(c) {
   const innerW = c.w - pad * 2;
 
   if (c.kind === "gpu") {
-    const gpu = snap.gpus[c.ref];
-    title(g, c.x + pad, ty, gpu ? gpu.name : "GPU" + (snap.gpus.length ? "" : " (none detected)"));
-    if (gpu) {
-      sub(g, c.x + pad, ty + 18, `PCIe gen${gpu.pcieGen ?? "?"} ×${gpu.pcieWidth ?? "?"} · ${gpu.vendor}`);
-      ty += 40;
+    // inference pool: one row per inference GPU, card height follows content
+    const infer = snap.gpus.filter(x => gpuRole(x) === "inference");
+    title(g, c.x + pad, ty, `Inference pool · ${infer.length} GPU${infer.length === 1 ? "" : "s"}`);
+    sub(g, c.x + pad, ty + 18, infer.length ? "LLM workload" : "no inference GPUs detected");
+    ty += 34;
+    for (const gpu of infer) {
+      const nm = shortGpuName(gpu.name);
+      label(g, c.x + pad, ty + 10, nm);
+      const right = `${gpu.utilPct ?? "—"}% · ${gpu.vramUsedMb ?? "?"}/${gpu.vramTotalMb ?? "?"}MB · ${gpu.powerDrawW != null ? gpu.powerDrawW.toFixed(0) + "W" : "—"} · ${gpu.tempC != null ? gpu.tempC + "°C" : "—"}`;
+      const rt = el("text", { x: c.x + pad + innerW, y: ty + 10, "text-anchor": "end", class: "stat-line" }, g);
+      rt.textContent = right;
+      bar(c.x + pad, ty + 16, innerW, 6, [{ frac: (gpu.utilPct ?? 0) / 100, color: "var(--accent)", label: "util", tip: `${nm} utilization: ${gpu.utilPct ?? "?"}%` }]);
       if (gpu.vramTotalMb) {
-        label(g, c.x + pad, ty, "VRAM");
-        const usedFrac = gpu.vramUsedMb / gpu.vramTotalMb;
-        bar(c.x + pad, ty + 6, innerW, 12, [
-          { frac: usedFrac, color: "#D97757", label: "used", tip: `VRAM used: ${gpu.vramUsedMb} / ${gpu.vramTotalMb} MB (${(usedFrac*100).toFixed(0)}%)` },
-        ]);
-        ty += 30;
+        bar(c.x + pad, ty + 26, innerW, 6, [{ frac: gpu.vramUsedMb / gpu.vramTotalMb, color: "var(--sand)", label: "vram", tip: `${nm} VRAM: ${gpu.vramUsedMb} / ${gpu.vramTotalMb} MB (${((gpu.vramUsedMb / gpu.vramTotalMb) * 100).toFixed(0)}%)` }]);
       }
-      label(g, c.x + pad, ty, "utilization");
-      bar(c.x + pad, ty + 6, innerW, 8, [{ frac: (gpu.utilPct ?? 0) / 100, color: "#C9A87C", label: "util", tip: `GPU util: ${gpu.utilPct ?? "?"}%` }]);
-      ty += 26;
-      stat(g, c.x + pad, ty, innerW,
-        `util ${gpu.utilPct ?? "—"}%  ${gpu.powerDrawW != null ? gpu.powerDrawW.toFixed(0) + "W" : "—"}  ${gpu.tempC != null ? gpu.tempC + "°C" : "—"}  vram ${gpu.vramUsedMb ?? "—"}/${gpu.vramTotalMb ?? "—"}MB`);
-      // extra GPUs listed inside the card
-      if (snap.gpus.length > 1) {
-        ty += 20;
-        for (let i = 1; i < snap.gpus.length; i++) {
-          const g2 = snap.gpus[i];
-          stat(g, c.x + pad, ty, innerW, `gpu${g2.index}: ${g2.name} ${g2.utilPct ?? "?"}% ${g2.vramUsedMb ?? "?"}/${g2.vramTotalMb ?? "?"}MB`);
-          ty += 16;
-        }
-      }
+      ty += 58;
     }
+  } else if (c.kind === "gpu-display") {
+    // display / OS card: separate from the inference workload
+    const disp = snap.gpus.filter(x => gpuRole(x) === "display");
+    title(g, c.x + pad, ty, "Display / OS");
+    sub(g, c.x + pad, ty + 16, "desktop use only — not for inference");
+    ty += 30;
+    for (const gpu of disp) {
+      const nm = shortGpuName(gpu.name);
+      label(g, c.x + pad, ty + 10, nm);
+      const rt = el("text", { x: c.x + pad + innerW, y: ty + 10, "text-anchor": "end", class: "stat-line" }, g);
+      rt.textContent = `${gpu.utilPct ?? "—"}% · ${gpu.vramUsedMb ?? "?"}/${gpu.vramTotalMb ?? "?"}MB${gpu.displayActive ? " · drives display" : ""}`;
+      bar(c.x + pad, ty + 15, innerW, 4, [{ frac: (gpu.utilPct ?? 0) / 100, color: "var(--grey)", label: "util", tip: `${nm} utilization: ${gpu.utilPct ?? "?"}%` }]);
+      ty += 34;
+    }
+    g.setAttribute("opacity", 0.85);
   } else if (c.kind === "cpu") {
     const cpu = snap.cpu;
     title(g, c.x + pad, ty, cpu ? cpu.model : "CPU");
@@ -228,7 +255,7 @@ function drawCard(c) {
         const cy = ty + Math.floor(i / cols) * (cell + 3);
         const v = cpu.perCore[i].pct / 100;
         const r = el("rect", { x: cx, y: cy, width: cell, height: cell, rx: 2,
-          fill: v > 0.02 ? `rgba(217,119,87,${0.15 + v * 0.85})` : "var(--border)", opacity: v > 0.02 ? 1 : 0.5 }, g);
+          fill: v > 0.02 ? "var(--accent)" : "var(--border)", opacity: v > 0.02 ? 0.15 + v * 0.85 : 0.5 }, g);
         tip(r, `core ${cpu.perCore[i].idx}: ${cpu.perCore[i].pct}%`);
       }
       ty += rows * (cell + 3) + 12;
@@ -261,8 +288,8 @@ function drawCard(c) {
       const cached = m.cachedKb / 1e6;
       label(g, c.x + pad, ty, "used / cached / free");
       bar(c.x + pad, ty + 6, innerW, 12, [
-        { frac: used / totalGB, color: "#D97757", label: "used", tip: `RAM used: ${used.toFixed(1)} GB` },
-        { frac: cached / totalGB, color: "#C9A87C", label: "cached", tip: `cache+buffers: ${cached.toFixed(1)} GB` },
+        { frac: used / totalGB, color: "var(--accent)", label: "used", tip: `RAM used: ${used.toFixed(1)} GB` },
+        { frac: cached / totalGB, color: "var(--sand)", label: "cached", tip: `cache+buffers: ${cached.toFixed(1)} GB` },
       ]);
       ty += 30;
       stat(g, c.x + pad, ty, innerW, `${used.toFixed(1)}G used · ${cached.toFixed(1)}G cache · ${(m.availableKb/1e6).toFixed(1)}G avail`);
@@ -275,13 +302,13 @@ function drawCard(c) {
       ty += 34;
       if (d.holdsModel) {
         const tag = el("g", {}, g);
-        el("rect", { x: c.x + innerW - 78, y: c.y + 10, width: 64, height: 16, rx: 8, fill: "#D97757" }, tag);
+        el("rect", { x: c.x + innerW - 78, y: c.y + 10, width: 64, height: 16, rx: 8, fill: "var(--accent)" }, tag);
         const tt = el("text", { x: c.x + innerW - 46, y: c.y + 21.5, "text-anchor": "middle", "font-size": 9, fill: "#FFFDF9" }, tag);
         tt.textContent = "holds model";
       }
       const usedFrac = d.usedBytes != null ? d.usedBytes / d.sizeBytes : 0;
       label(g, c.x + pad, ty, `used ${(usedFrac*100).toFixed(0)}%`);
-      bar(c.x + pad, ty + 6, innerW, 10, [{ frac: usedFrac, color: "#8A8578", label: "used", tip: `${fmtGB(d.usedBytes)} of ${fmtGB(d.sizeBytes)}` }]);
+      bar(c.x + pad, ty + 6, innerW, 10, [{ frac: usedFrac, color: "var(--muted)", label: "used", tip: `${fmtGB(d.usedBytes)} of ${fmtGB(d.sizeBytes)}` }]);
       ty += 28;
       stat(g, c.x + pad, ty, innerW, `R ${d.readMBs ?? 0} MB/s · W ${d.writeMBs ?? 0} MB/s${d.tempC != null ? " · " + d.tempC + "°C" : ""}`);
       g.setAttribute("opacity", (d.readMBs || d.writeMBs || d.holdsModel) ? 1 : 0.6);
@@ -299,9 +326,10 @@ function stat(g, x, y, w, text) {
 
 function drawFooterBar() {
   const f = layout.footerBar;
-  const engine = snap.engines.find(e => e.models.length > 0);
+  const engine = pickEngine();
   const model = engine && engine.models[0];
-  label(svg, f.x, f.y - 6, model ? `model blocks: ${model.name}` : "model blocks: (no model loaded)");
+  const tps = engine && engine.tokensSec ? ` · ${engine.tokensSec.toFixed(1)} tok/s` : "";
+  label(svg, f.x, f.y - 6, model ? `model blocks: ${model.name}${tps}` : "model blocks: (no model loaded)");
   if (!model) {
     el("rect", { x: f.x, y: f.y, width: f.w, height: f.h, rx: 6, fill: "none", stroke: "var(--border)", "stroke-dasharray": "4 4" }, svg);
     return;
@@ -313,7 +341,7 @@ function drawFooterBar() {
   const bw = (f.w - (n - 1) * 2) / n;
   for (let i = 0; i < n; i++) {
     const frac = (i + 1) / n;
-    const color = frac <= vramFrac ? "#D97757" : frac <= vramFrac + 0.2 ? "#C9A87C" : "#B8B2A7";
+    const color = frac <= vramFrac ? "var(--accent)" : frac <= vramFrac + 0.2 ? "var(--sand)" : "var(--grey)";
     const r = el("rect", { x: f.x + i * (bw + 2), y: f.y, width: bw, height: f.h, rx: 3, fill: color, opacity: 0.85 }, svg);
     tip(r, `layer block ${i + 1}/${n}\nlives in: ${frac <= vramFrac ? "VRAM" : frac <= vramFrac + 0.2 ? "RAM (split)" : "disk"}`);
   }
@@ -321,7 +349,7 @@ function drawFooterBar() {
 
 function drawInferencePanel() {
   // Extra panel under everything when in inference view: stacked VRAM/RAM bars + phase.
-  const engine = snap.engines.find(e => e.models.length > 0);
+  const engine = pickEngine();
   if (!engine) return;
   const m = engine.models[0];
   const y0 = (layout.footerBar?.y ?? layout.height) + 60;
@@ -333,23 +361,25 @@ function drawInferencePanel() {
   const lines = [
     `model ${m.name}  quant ${m.quant ?? "—"}  params ${m.params ?? "—"}`,
     `ctx ${m.ctxLen ?? "—"}  layers gpu/cpu ${m.layersGpu ?? "?"}/${m.layersCpu ?? "?"}  kv-cache ${fmtGB(m.kvCacheBytes)}`,
-    `file ${fmtGB(m.sizeBytes)}  in VRAM ${fmtGB(m.vramBytes)}  phase ${engine.phase ?? "—"}  ${engine.tokensSec ? engine.tokensSec + " tok/s" : ""}`,
+    `file ${fmtGB(m.sizeBytes)}  in VRAM ${fmtGB(m.vramBytes)}  phase ${engine.phase ?? "—"}  ${engine.tokensSec ? engine.tokensSec.toFixed(1) + " tok/s (measured)" : "tok/s: —"}`,
   ];
   lines.forEach((l, i) => stat(g, 40, y0 + 50 + i * 18, layout.width - 80, l));
-  if (engine.tokensSec) {
-    const b = document.getElementById("tps-badge");
-    b.style.display = "";
-    b.textContent = `${Math.round(engine.tokensSec)} tok/s`;
-  }
 }
 
 function updateHeader() {
-  const engine = snap.engines.find(e => e.models.length > 0);
+  const engine = pickEngine();
   const phase = engine ? (engine.phase ?? "idle") : "idle";
   const model = engine ? engine.models[0].name : "no model";
   document.getElementById("subtitle").textContent =
     `${view === "layout" ? "Layout" : "Inference"} · ${phase} phase · ${model}${snap.demo ? " · DEMO" : ""} · ${snap.host}`;
-  if (!engine) document.getElementById("tps-badge").style.display = "none";
+  // tok/s badge: visible in BOTH views whenever a rate has been measured
+  const badge = document.getElementById("tps-badge");
+  if (engine && engine.tokensSec) {
+    badge.style.display = "";
+    badge.textContent = `${engine.tokensSec.toFixed(1)} tok/s`;
+  } else {
+    badge.style.display = "none";
+  }
 }
 
 // ---- controls ----
@@ -361,21 +391,40 @@ function setView(v) {
   document.getElementById("btn-inference").classList.toggle("active", v === "inference");
   render();
 }
-document.getElementById("btn-theme").onclick = async () => {
-  // cycle: claude -> omarchy -> dark -> claude
+document.getElementById("btn-theme").onclick = () => {
   const order = ["claude", "omarchy", "dark"];
   theme = order[(order.indexOf(theme) + 1) % 3];
   applyTheme();
 };
-function applyTheme() {
-  document.documentElement.classList.toggle("dark", theme === "dark" || (theme === "omarchy" && matchMedia("(prefers-color-scheme: dark)").matches));
+async function applyTheme() {
+  try { localStorage.setItem("atlas-theme", theme); } catch {}
+  const root = document.documentElement;
+  for (const v of ["--bg", "--card", "--border", "--text", "--muted", "--accent", "--sand", "--grey"]) {
+    root.style.removeProperty(v);
+  }
+  root.classList.toggle("dark", theme === "dark");
+  const btn = document.getElementById("btn-theme");
+  btn.textContent = `theme: ${theme}`;
+  btn.classList.toggle("active", theme !== "claude");
   if (theme === "omarchy") {
-    fetch("/api/theme").then(r => r.json()).then(t => {
-      if (t.accent) document.documentElement.style.setProperty("--accent", t.accent);
-      else document.documentElement.style.removeProperty("--accent");
-    }).catch(() => {});
-  } else {
-    document.documentElement.style.removeProperty("--accent");
+    try {
+      const t = await fetch("/api/theme").then(r => r.json());
+      if (t.colors) {
+        const c = t.colors;
+        root.style.setProperty("--bg", c.background);
+        root.style.setProperty("--card", c.selection ?? c.background);
+        root.style.setProperty("--border", c.muted ?? c.selection ?? c.background);
+        root.style.setProperty("--text", c.foreground);
+        root.style.setProperty("--accent", c.accent);
+        root.style.setProperty("--muted", c.muted);
+        root.style.setProperty("--sand", c.yellow ?? c.orange ?? c.accent);
+        root.style.setProperty("--grey", c.muted);
+        root.classList.toggle("dark", t.mode === "dark");
+        btn.title = `Omarchy theme: ${t.name} (${t.mode}) — live from colors.toml`;
+      } else {
+        btn.title = "Omarchy theme requested but no colors.toml found — using built-in palette";
+      }
+    } catch { /* offline: keep built-in */ }
   }
   render();
 }
@@ -394,11 +443,26 @@ document.getElementById("btn-export").onclick = () => {
   URL.revokeObjectURL(a.href);
 };
 
-// stripe pattern for split blocks
+// stripe pattern for split blocks (theme-aware)
 const defs = el("defs", {}, svg);
 const pat = el("pattern", { id: "stripe", width: 6, height: 6, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" }, defs);
-el("rect", { width: 3, height: 6, fill: "#D97757" }, pat);
-el("rect", { x: 3, width: 3, height: 6, fill: "#C9A87C" }, pat);
+el("rect", { width: 3, height: 6, fill: "var(--accent)" }, pat);
+el("rect", { x: 3, width: 3, height: 6, fill: "var(--sand)" }, pat);
+
+// theme init: saved choice wins, else the server-configured theme
+(async () => {
+  let saved = null;
+  try { saved = localStorage.getItem("atlas-theme"); } catch {}
+  let configured = "claude";
+  try {
+    const t = await fetch("/api/theme").then(r => r.json());
+    configured = t.configured ?? "claude";
+  } catch {}
+  theme = saved ?? configured;
+  await applyTheme();
+  // deep link: /?view=inference opens the inference view directly
+  if (new URLSearchParams(location.search).get("view") === "inference") setView("inference");
+})();
 
 setInterval(refresh, 1000);
 refresh();

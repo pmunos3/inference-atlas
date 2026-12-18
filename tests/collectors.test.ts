@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test";
 import { collectCpu } from "../src/collectors/cpu";
 import { collectMem } from "../src/collectors/memory";
-import { collectGpus } from "../src/collectors/gpu";
+import { collectGpus, gpuRole } from "../src/collectors/gpu";
 import { collectDisks } from "../src/collectors/storage";
 
 // These tests run on a real Linux host; they assert well-formedness,
@@ -28,13 +28,24 @@ test("mem collector returns well-formed data", async () => {
   expect(["dmidecode", "unavailable"]).toContain(m.dimmSource);
 });
 
-test("gpu collector degrades gracefully", async () => {
+test("gpu collector degrades gracefully and classifies roles", async () => {
   const gpus = await collectGpus();
   expect(Array.isArray(gpus)).toBe(true);
   for (const g of gpus) {
     expect(["nvidia", "amd", "intel", "unknown"]).toContain(g.vendor);
     expect(typeof g.name).toBe("string");
+    expect(["inference", "display"]).toContain(g.role);
   }
+});
+
+test("gpuRole: display_active wins, display-class names are OS-only", () => {
+  expect(gpuRole("NVIDIA GeForce RTX 3060", false)).toBe("inference");
+  expect(gpuRole("NVIDIA GeForce RTX 3060", true)).toBe("display");
+  expect(gpuRole("Quadro T400 Mobile", null)).toBe("display");
+  expect(gpuRole("NVIDIA T400", null)).toBe("display");
+  expect(gpuRole("NVIDIA T400", false, [])).toBe("display");
+  expect(gpuRole("AMD Radeon Pro W6800", null)).toBe("display");
+  expect(gpuRole("NVIDIA GeForce RTX 3060", null, ["3060"])).toBe("display"); // explicit override
 });
 
 test("storage collector returns well-formed disks", async () => {

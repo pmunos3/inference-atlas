@@ -1,7 +1,7 @@
 // GPU collector: NVIDIA via nvidia-smi, AMD via sysfs, Intel degrades gracefully.
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import type { GpuInfo } from "../types";
+import type { GpuInfo, GpuRole } from "../types";
 
 const NVMI_QUERY = [
   "index",
@@ -14,9 +14,24 @@ const NVMI_QUERY = [
   "power.limit",
   "pcie.link.gen.current",
   "pcie.link.width.current",
+  "pcie.link.width.max",
+  "display_active",
 ].join(",");
 
-function nvidiaGpus(): GpuInfo[] {
+// Workstation/display-class chips that are never the LLM workload even when
+// display_active is unknown (headless X config, missing field, AMD/Intel).
+const DISPLAY_NAME_RE = /\b(quadro|rtx a\d|radeon pro|uhd|hd graphics|iris|vega)\b|\bt\d{3}\b/i;
+
+/** Classify a GPU: display-driving or display-class name => "display", else "inference". */
+export function gpuRole(name: string, displayActive: boolean | null, extraDisplayNames: string[] = []): GpuRole {
+  if (displayActive === true) return "display";
+  const lower = name.toLowerCase();
+  if (extraDisplayNames.some((p) => p.length > 0 && lower.includes(p.toLowerCase()))) return "display";
+  if (DISPLAY_NAME_RE.test(name)) return "display";
+  return "inference";
+}
+
+function nvidiaGpus(extraDisplayNames: string[] = []): GpuInfo[] {
   try {
     const out = execFileSync("nvidia-smi", [`--query-gpu=${NVMI_QUERY}`, "--format=csv,noheader,nounits"], {
       encoding: "utf8",
@@ -33,10 +48,12 @@ function nvidiaGpus(): GpuInfo[] {
           const n = Number(s);
           return Number.isFinite(n) && s !== "[N/A]" && s !== "[Not Supported]" ? n : null;
         };
+        const displayActive = f[11] === undefined ? null : f[11].toLowerCase() === "enabled";
+        const name = f[1] ?? "NVIDIA GPU";
         return {
           index: num(f[0]) ?? 0,
           vendor: "nvidia" as const,
-          name: f[1] ?? "NVIDIA GPU",
+          name,
           vramTotalMb: num(f[2]),
           vramUsedMb: num(f[3]),
           utilPct: num(f[4]),
@@ -44,7 +61,10 @@ function nvidiaGpus(): GpuInfo[] {
           powerDrawW: num(f[6]),
           powerLimitW: num(f[7]),
           pcieGen: num(f[8]),
-          pcieWidth: num(f[9]),
+          // capability (max) drives the PCIe label; current idles down to x1
+          pcieWidth: num(f[10]) ?? num(f[9]),
+          displayActive,
+          role: gpuRole(name, displayActive, extraDisplayNames),
         };
       });
   } catch {
@@ -52,7 +72,7 @@ function nvidiaGpus(): GpuInfo[] {
   }
 }
 
-function amdGpus(): GpuInfo[] {
+function amdGpus(extraDisplayNames: string[] = []): GpuInfo[] {
   const out: GpuInfo[] = [];
   try {
     for (const card of readdirSync("/sys/class/drm")) {
@@ -88,6 +108,8 @@ function amdGpus(): GpuInfo[] {
         powerLimitW: null,
         pcieGen: null,
         pcieWidth: null,
+        displayActive: null,
+        role: gpuRole(name, null, extraDisplayNames),
       });
     }
   } catch {
@@ -96,8 +118,8 @@ function amdGpus(): GpuInfo[] {
   return out;
 }
 
-export async function collectGpus(): Promise<GpuInfo[]> {
-  const nv = nvidiaGpus();
+export async function collectGpus(extraDisplayNames: string[] = []): Promise<GpuInfo[]> {
+  const nv = nvidiaGpus(extraDisplayNames);
   if (nv.length > 0) return nv;
-  return amdGpus();
+  return amdGpus(extraDisplayNames);
 }
