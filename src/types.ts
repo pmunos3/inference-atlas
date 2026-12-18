@@ -18,6 +18,8 @@ export interface GpuInfo {
   displayActive: boolean | null;
   /** "display" = OS/desktop use only; "inference" = LLM workload. */
   role: GpuRole;
+  /** SSH host alias when this GPU was collected from a remote host; null/absent = local. */
+  host?: string | null;
 }
 
 export interface CoreLoad {
@@ -41,6 +43,16 @@ export interface DimmSlot {
   speedMts: number | null;
   type: string | null;
   populated: boolean;
+  /** Estimated MB in use on this module (proportional share of system usage). */
+  usedMb?: number | null;
+}
+
+/** Liveness of a configured remote (SSH) host. */
+export interface RemoteHostStatus {
+  host: string;
+  ok: boolean;
+  error: string | null;
+  gpuCount: number;
 }
 
 export interface MemInfo {
@@ -101,6 +113,8 @@ export interface Snapshot {
   gpus: GpuInfo[];
   disks: DiskInfo[];
   engines: EngineInfo[];
+  /** Per-configured-remote-host liveness (empty when no remote_hosts configured). */
+  remoteHosts: RemoteHostStatus[];
 }
 
 // ---- Layout engine types (pure geometry, no DOM) ----

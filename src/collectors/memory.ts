@@ -24,8 +24,17 @@ function dmidecodeDimms(): DimmSlot[] {
   const now = Date.now();
   if (dimmCache && now - dimmCache.at < DMIDECODE_TTL_MS) return dimmCache.dimms;
   try {
-    const out = execFileSync("dmidecode", ["-t", "17"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+    const opts = { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] } as const;
+    let out: string;
+    try {
+      out = execFileSync("dmidecode", ["-t", "17"], opts);
+    } catch {
+      // dmidecode reads the SMBIOS table and needs root; fall back to
+      // passwordless sudo when the operator has it configured.
+      out = execFileSync("sudo", ["-n", "dmidecode", "-t", "17"], opts);
+    }
     const dimms: DimmSlot[] = [];
+    const seenLocators = new Map<string, number>();
     let cur: Partial<DimmSlot> | null = null;
     for (const line of out.split("\n")) {
       if (line.startsWith("Memory Device")) {
@@ -35,11 +44,17 @@ function dmidecodeDimms(): DimmSlot[] {
         const m = line.match(/^\s*([\w ()/]+?):\s*(.*)$/);
         if (m) {
           const [, k, v] = m;
-          if (k === "Locator") cur.slot = v.trim();
+          if (k === "Locator") {
+            // some firmwares repeat Locator values across devices; make labels unique
+            const lab = v.trim();
+            const n = seenLocators.get(lab) ?? 0;
+            seenLocators.set(lab, n + 1);
+            cur.slot = n === 0 ? lab : `${lab} #${n + 1}`;
+          }
           if (k === "Size" && !v.startsWith("No")) {
             cur.populated = true;
             const gm = v.match(/(\d+)\s*(\w+)/);
-            if (gm) cur.sizeMb = gm[2] === "GB" ? Number(gm[1]) * 1024 : Number(gm[1]);
+            if (gm) cur.sizeMb = /^G/i.test(gm[2]) ? Number(gm[1]) * 1024 : Number(gm[1]);
           }
           if (k === "Speed") {
             const sm = v.match(/(\d+)/);
@@ -70,6 +85,13 @@ function finalize(d: Partial<DimmSlot>): DimmSlot {
 export async function collectMem(): Promise<MemInfo> {
   const mi = meminfo();
   const dimms = dmidecodeDimms();
+  // Firmware exports no per-DIMM usage counters; estimate each populated
+  // module's share of system-wide usage proportionally to its capacity.
+  const popTotalMb = dimms.reduce((s, d) => s + (d.populated && d.sizeMb ? d.sizeMb : 0), 0);
+  const usedMb = Math.max(0, Math.round(((mi.MemTotal ?? 0) - (mi.MemAvailable ?? 0)) / 1024));
+  for (const d of dimms) {
+    d.usedMb = d.populated && d.sizeMb && popTotalMb > 0 ? Math.round(usedMb * (d.sizeMb / popTotalMb)) : null;
+  }
   return {
     totalKb: mi.MemTotal ?? 0,
     freeKb: mi.MemFree ?? 0,

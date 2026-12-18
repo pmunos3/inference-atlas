@@ -15,6 +15,7 @@ export function demoSnapshot(): Snapshot {
     ts: Date.now(),
     host: "demo",
     demo: true,
+    remoteHosts: [{ host: "omarchy-tuf17", ok: true, error: null, gpuCount: 1 }],
     cpu: {
       model: "AMD Ryzen 9 7950X (demo)",
       cores: 16,
@@ -33,8 +34,8 @@ export function demoSnapshot(): Snapshot {
       swapTotalKb: 0,
       swapFreeKb: 0,
       dimms: [
-        { slot: "DIMM_A1", sizeMb: 32768, speedMts: 5600, type: "DDR5", populated: true },
-        { slot: "DIMM_A2", sizeMb: 32768, speedMts: 5600, type: "DDR5", populated: true },
+        { slot: "DIMM_A1", sizeMb: 32768, speedMts: 5600, type: "DDR5", populated: true, usedMb: 11264 },
+        { slot: "DIMM_A2", sizeMb: 32768, speedMts: 5600, type: "DDR5", populated: true, usedMb: 7168 },
         { slot: "DIMM_B1", sizeMb: 0, speedMts: null, type: null, populated: false },
         { slot: "DIMM_B2", sizeMb: 0, speedMts: null, type: null, populated: false },
       ],

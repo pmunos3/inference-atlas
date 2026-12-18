@@ -19,10 +19,10 @@
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; }
   header {
-    display: flex; align-items: baseline; gap: 16px; padding: 18px 24px 10px;
+    display: flex; align-items: baseline; gap: 16px; padding: 8px 14px 4px;
     flex-wrap: wrap;
   }
-  header h1 { font-family: var(--serif); font-size: 24px; font-weight: 600; }
+  header h1 { font-family: var(--serif); font-size: 19px; font-weight: 600; }
   .subtitle { color: var(--muted); font-size: 13px; }
   .badge {
     margin-left: auto; background: var(--accent); color: #FFFDF9; border-radius: 999px;
@@ -50,7 +50,7 @@
     box-shadow: 0 4px 16px rgba(0,0,0,0.12); z-index: 10; max-width: 320px; display: none;
     white-space: pre-line;
   }
-  .legend { display: flex; gap: 14px; align-items: center; padding: 6px 24px 0; color: var(--muted); font-size: 11px; font-family: var(--mono); }
+  .legend { display: flex; gap: 14px; align-items: center; padding: 2px 24px 0; color: var(--muted); font-size: 11px; font-family: var(--mono); }
   .legend .dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; margin-right: 4px; vertical-align: -1px; }
   #views { display: flex; gap: 4px; }
 </style>
@@ -60,6 +60,7 @@
   <h1>Inference Atlas</h1>
   <span class="subtitle" id="subtitle">connecting…</span>
   <span class="badge" id="tps-badge" style="display:none" title="measured decode rate (probe transaction)"></span>
+  <span class="badge" id="fleet-badge" style="display:none" title="remote fleet (SSH-probed)"></span>
   <div class="controls">
     <span id="views">
       <button id="btn-layout" class="active">Layout</button>
@@ -216,6 +217,7 @@ function drawCard(c) {
     for (const gpu of infer) {
       const nm = shortGpuName(gpu.name);
       label(g, c.x + pad, ty + 10, nm);
+      if (gpu.host) hostBadge(g, c.x + pad + nm.length * 6.8, ty + 10, gpu.host);
       const right = `${gpu.utilPct ?? "—"}% · ${gpu.vramUsedMb ?? "?"}/${gpu.vramTotalMb ?? "?"}MB · ${gpu.powerDrawW != null ? gpu.powerDrawW.toFixed(0) + "W" : "—"} · ${gpu.tempC != null ? gpu.tempC + "°C" : "—"}`;
       const rt = el("text", { x: c.x + pad + innerW, y: ty + 10, "text-anchor": "end", class: "stat-line" }, g);
       rt.textContent = right;
@@ -223,7 +225,7 @@ function drawCard(c) {
       if (gpu.vramTotalMb) {
         bar(c.x + pad, ty + 26, innerW, 6, [{ frac: gpu.vramUsedMb / gpu.vramTotalMb, color: "var(--sand)", label: "vram", tip: `${nm} VRAM: ${gpu.vramUsedMb} / ${gpu.vramTotalMb} MB (${((gpu.vramUsedMb / gpu.vramTotalMb) * 100).toFixed(0)}%)` }]);
       }
-      ty += 58;
+      ty += 48;
     }
   } else if (c.kind === "gpu-display") {
     // display / OS card: separate from the inference workload
@@ -235,9 +237,10 @@ function drawCard(c) {
       const nm = shortGpuName(gpu.name);
       label(g, c.x + pad, ty + 10, nm);
       const rt = el("text", { x: c.x + pad + innerW, y: ty + 10, "text-anchor": "end", class: "stat-line" }, g);
+      if (gpu.host) hostBadge(g, c.x + pad + nm.length * 6.8, ty + 10, gpu.host);
       rt.textContent = `${gpu.utilPct ?? "—"}% · ${gpu.vramUsedMb ?? "?"}/${gpu.vramTotalMb ?? "?"}MB${gpu.displayActive ? " · drives display" : ""}`;
       bar(c.x + pad, ty + 15, innerW, 4, [{ frac: (gpu.utilPct ?? 0) / 100, color: "var(--grey)", label: "util", tip: `${nm} utilization: ${gpu.utilPct ?? "?"}%` }]);
-      ty += 34;
+      ty += 30;
     }
     g.setAttribute("opacity", 0.85);
   } else if (c.kind === "cpu") {
@@ -276,10 +279,15 @@ function drawCard(c) {
           const r = el("rect", { x, y: ty, width: tw, height: 34, rx: 4,
             fill: d.populated ? "var(--sand)" : "none",
             stroke: d.populated ? "none" : "var(--muted)", "stroke-dasharray": d.populated ? "" : "3 3", opacity: d.populated ? 0.75 : 1 }, g);
-          tip(r, `${d.slot}\n${d.populated ? (d.sizeMb/1024).toFixed(0)+" GB "+(d.type??"")+" "+(d.speedMts??"")+"MT/s" : "empty"}`);
+          tip(r, `${d.slot}\n${d.populated ? (d.sizeMb/1024).toFixed(0)+" GB "+(d.type??"")+" "+(d.speedMts??"")+"MT/s" + (d.usedMb != null ? `\nused ~${(d.usedMb/1024).toFixed(1)} GB (estimated)` : "") : "empty"}`);
           if (d.populated) {
+            if (d.usedMb != null && d.sizeMb) {
+              const frac = Math.min(1, d.usedMb / d.sizeMb);
+              const fh = Math.max(2, Math.round(30 * frac));
+              el("rect", { x: x + 2, y: ty + 32 - fh, width: tw - 4, height: fh, rx: 3, fill: "var(--accent)", opacity: 0.55 }, g);
+            }
             const t = el("text", { x: x + tw/2, y: ty + 21, "text-anchor": "middle", "font-size": 9, fill: "#1F1E1C", "font-family": "var(--mono)" }, g);
-            t.textContent = (d.sizeMb/1024).toFixed(0);
+            t.textContent = d.usedMb != null && d.sizeMb ? `${(d.usedMb/1024).toFixed(0)}/${(d.sizeMb/1024).toFixed(0)}` : (d.sizeMb/1024).toFixed(0);
           }
         });
         ty += 46;
@@ -316,6 +324,13 @@ function drawCard(c) {
   }
 }
 
+function hostBadge(g, x, yBase, host) {
+  const w = 10 + host.length * 5.8;
+  el("rect", { x, y: yBase - 10, width: w, height: 13, rx: 6.5, fill: "none", stroke: "var(--accent)", opacity: 0.75 }, g);
+  const t = el("text", { x: x + w / 2, y: yBase, "text-anchor": "middle", "font-size": 8.5, fill: "var(--accent)", "font-family": "var(--mono)" }, g);
+  t.textContent = host;
+  tip(t, `remote host · ${host} (probed over SSH)`);
+}
 function title(g, x, y, text) { const t = el("text", { x, y, class: "card-title" }, g); t.textContent = text; }
 function sub(g, x, y, text) { const t = el("text", { x, y, class: "stat-line" }, g); t.textContent = text; }
 function label(g, x, y, text) { const t = el("text", { x, y, class: "stat-line" }, g); t.textContent = text; }
@@ -348,30 +363,48 @@ function drawFooterBar() {
 }
 
 function drawInferencePanel() {
-  // Extra panel under everything when in inference view: stacked VRAM/RAM bars + phase.
-  const engine = pickEngine();
-  if (!engine) return;
-  const m = engine.models[0];
+  // One stacked card per ONLINE engine — separate listing per backend.
+  const online = snap.engines.filter((e) => e.online);
+  if (!online.length) return;
   const y0 = (layout.footerBar?.y ?? layout.height) + 60;
-  svg.setAttribute("height", y0 + 150);
-  svg.setAttribute("viewBox", `0 0 ${layout.width} ${y0 + 150}`);
-  const g = el("g", {}, svg);
-  el("rect", { x: 24, y: y0, width: layout.width - 48, height: 130, rx: 14, class: "card-rect" }, g);
-  title(g, 40, y0 + 26, `Inference · ${engine.kind} @ ${engine.url}`);
-  const lines = [
-    `model ${m.name}  quant ${m.quant ?? "—"}  params ${m.params ?? "—"}`,
-    `ctx ${m.ctxLen ?? "—"}  layers gpu/cpu ${m.layersGpu ?? "?"}/${m.layersCpu ?? "?"}  kv-cache ${fmtGB(m.kvCacheBytes)}`,
-    `file ${fmtGB(m.sizeBytes)}  in VRAM ${fmtGB(m.vramBytes)}  phase ${engine.phase ?? "—"}  ${engine.tokensSec ? engine.tokensSec.toFixed(1) + " tok/s (measured)" : "tok/s: —"}`,
-  ];
-  lines.forEach((l, i) => stat(g, 40, y0 + 50 + i * 18, layout.width - 80, l));
+  const rowH = 18;
+  const blocks = online.map((e) => {
+    const ms = e.models.slice(0, 4);
+    const h = 40 + ms.length * rowH + (e.models.length > 4 ? rowH : 6);
+    return { e, ms, h, more: e.models.length - ms.length };
+  });
+  const total = blocks.reduce((a, b) => a + b.h, 0) + 12 * (blocks.length - 1) + 24;
+  svg.setAttribute("height", y0 + total);
+  svg.setAttribute("viewBox", `0 0 ${layout.width} ${y0 + total}`);
+  let y = y0;
+  for (const b of blocks) {
+    const g = el("g", {}, svg);
+    el("rect", { x: 24, y, width: layout.width - 48, height: b.h, rx: 14, class: "card-rect" }, g);
+    const tps = b.e.tokensSec ? ` · ${b.e.tokensSec.toFixed(1)} tok/s` : "";
+    title(g, 40, y + 24, `${b.e.kind} @ ${b.e.url} — ${b.e.phase ?? "idle"}${tps}`);
+    b.ms.forEach((m, i) => stat(g, 40, y + 44 + i * rowH, layout.width - 80,
+      `${m.name} · ${fmtGB(m.sizeBytes)} · quant ${m.quant ?? "—"} · ctx ${m.ctxLen ?? "—"} · vram ${fmtGB(m.vramBytes)} · gpu/cpu ${m.layersGpu ?? "?"}/${m.layersCpu ?? "?"}`));
+    if (b.more > 0) stat(g, 40, y + 44 + b.ms.length * rowH, layout.width - 80, `+${b.more} more model(s)`);
+    y += b.h + 12;
+  }
 }
 
 function updateHeader() {
   const engine = pickEngine();
   const phase = engine ? (engine.phase ?? "idle") : "idle";
   const model = engine ? engine.models[0].name : "no model";
+  const nEng = snap.engines.filter((e) => e.online).length;
   document.getElementById("subtitle").textContent =
-    `${view === "layout" ? "Layout" : "Inference"} · ${phase} phase · ${model}${snap.demo ? " · DEMO" : ""} · ${snap.host}`;
+    `${view === "layout" ? "Layout" : "Inference"} · ${phase} phase · ${model}${nEng > 1 ? ` · ${nEng} engines` : ""}${snap.demo ? " · DEMO" : ""} · ${snap.host}`;
+  const fb = document.getElementById("fleet-badge");
+  if (fb) {
+    const rh = snap.remoteHosts || [];
+    if (rh.length) {
+      fb.style.display = "";
+      fb.textContent = "fleet: " + rh.map(h => h.host + (h.ok ? (h.gpuCount ? ` \u2713${h.gpuCount}` : " \u2713") : " \u2717")).join(" \u00b7 ");
+      fb.title = rh.map(h => `${h.host}: ${h.ok ? `${h.gpuCount} GPU(s)` : (h.error || "unreachable")}`).join("\n");
+    } else { fb.style.display = "none"; }
+  }
   // tok/s badge: visible in BOTH views whenever a rate has been measured
   const badge = document.getElementById("tps-badge");
   if (engine && engine.tokensSec) {
@@ -396,6 +429,15 @@ document.getElementById("btn-theme").onclick = () => {
   theme = order[(order.indexOf(theme) + 1) % 3];
   applyTheme();
 };
+function hexMix(a, b, t) {
+  const pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16);
+  const hex = (sh) => {
+    const va = (pa >> sh) & 255, vb = (pb >> sh) & 255;
+    return Math.round(va + (vb - va) * t).toString(16).padStart(2, "0");
+  };
+  return "#" + hex(16) + hex(8) + hex(0);
+}
+const isHex6 = (c) => typeof c === "string" && /^#[0-9a-fA-F]{6}$/.test(c);
 async function applyTheme() {
   try { localStorage.setItem("atlas-theme", theme); } catch {}
   const root = document.documentElement;
@@ -414,9 +456,11 @@ async function applyTheme() {
         root.style.setProperty("--bg", c.background);
         root.style.setProperty("--card", c.selection ?? c.background);
         root.style.setProperty("--border", c.muted ?? c.selection ?? c.background);
-        root.style.setProperty("--text", c.foreground);
+        const darkMode = t.mode === "dark";
+        const lighten = (col, f) => (darkMode && isHex6(col) ? hexMix(col, "#ffffff", f) : col);
+        root.style.setProperty("--text", lighten(c.foreground, 0.75));
         root.style.setProperty("--accent", c.accent);
-        root.style.setProperty("--muted", c.muted);
+        root.style.setProperty("--muted", lighten(c.muted, 0.45));
         root.style.setProperty("--sand", c.yellow ?? c.orange ?? c.accent);
         root.style.setProperty("--grey", c.muted);
         root.classList.toggle("dark", t.mode === "dark");

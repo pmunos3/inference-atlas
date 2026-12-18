@@ -5,6 +5,7 @@ import { collectMem } from "./collectors/memory";
 import { collectGpus } from "./collectors/gpu";
 import { collectDisks } from "./collectors/storage";
 import { detectEngines, setProbeInterval } from "./collectors/engines";
+import { collectRemote } from "./collectors/remote";
 import { demoSnapshot } from "./demo";
 import { computeLayout } from "./layout";
 import { loadOmarchyTheme, omarchyPalette } from "./theme";
@@ -26,18 +27,23 @@ const EMPTY_SNAPSHOT = (demo: boolean): Snapshot => ({
   gpus: [],
   disks: [],
   engines: [],
+  remoteHosts: [],
 });
 
 export async function collectSnapshot(cfg: AtlasConfig): Promise<Snapshot> {
   if (cfg.demo) return demoSnapshot();
-  const [cpu, mem, gpus, disks, engines] = await Promise.all([
+  const [cpu, mem, gpus, disks, engines, remote] = await Promise.all([
     collectCpu(),
     collectMem(),
     collectGpus(cfg.gpuDisplayNames),
     collectDisks(cfg.modelDirs),
     detectEngines(cfg.engineUrls),
+    collectRemote(cfg.remoteHosts, cfg.gpuDisplayNames),
   ]);
-  return { ts: Date.now(), host: hostname(), demo: false, cpu, mem, gpus, disks, engines };
+  return {
+    ts: Date.now(), host: hostname(), demo: false, cpu, mem,
+    gpus: [...gpus, ...remote.gpus], disks, engines, remoteHosts: remote.statuses,
+  };
 }
 
 // Theme resolution for the UI. "omarchy" and "auto" (when an Omarchy theme is
@@ -89,7 +95,7 @@ export function startServer(cfg: AtlasConfig = loadConfig()): ServerHandles {
 
   const server = Bun.serve({
     port: cfg.port,
-    hostname: "127.0.0.1",
+    hostname: cfg.bind,
     fetch(req) {
       const url = new URL(req.url);
       if (url.pathname === "/api/snapshot") {

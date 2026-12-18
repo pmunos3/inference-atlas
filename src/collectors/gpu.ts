@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import type { GpuInfo, GpuRole } from "../types";
 
-const NVMI_QUERY = [
+export const NVMI_QUERY = [
   "index",
   "name",
   "memory.total",
@@ -31,6 +31,40 @@ export function gpuRole(name: string, displayActive: boolean | null, extraDispla
   return "inference";
 }
 
+/** Parse nvidia-smi CSV output into GpuInfo rows (shared with the remote collector). */
+export function parseNvidiaSmi(out: string, extraDisplayNames: string[] = [], host: string | null = null): GpuInfo[] {
+  return out
+    .trim()
+    .split("\n")
+    .filter((l) => l.length > 0)
+    .map((line) => {
+      const f = line.split(",").map((s) => s.trim());
+      const num = (s: string) => {
+        const n = Number(s);
+        return Number.isFinite(n) && s !== "[N/A]" && s !== "[Not Supported]" ? n : null;
+      };
+      const displayActive = f[11] === undefined ? null : f[11].toLowerCase() === "enabled";
+      const name = f[1] ?? "NVIDIA GPU";
+      return {
+        index: num(f[0]) ?? 0,
+        vendor: "nvidia" as const,
+        name,
+        vramTotalMb: num(f[2]),
+        vramUsedMb: num(f[3]),
+        utilPct: num(f[4]),
+        tempC: num(f[5]),
+        powerDrawW: num(f[6]),
+        powerLimitW: num(f[7]),
+        pcieGen: num(f[8]),
+        // capability (max) drives the PCIe label; current idles down to x1
+        pcieWidth: num(f[10]) ?? num(f[9]),
+        displayActive,
+        role: gpuRole(name, displayActive, extraDisplayNames),
+        host,
+      };
+    });
+}
+
 function nvidiaGpus(extraDisplayNames: string[] = []): GpuInfo[] {
   try {
     const out = execFileSync("nvidia-smi", [`--query-gpu=${NVMI_QUERY}`, "--format=csv,noheader,nounits"], {
@@ -38,35 +72,7 @@ function nvidiaGpus(extraDisplayNames: string[] = []): GpuInfo[] {
       timeout: 5000,
       stdio: ["ignore", "pipe", "ignore"],
     });
-    return out
-      .trim()
-      .split("\n")
-      .filter((l) => l.length > 0)
-      .map((line) => {
-        const f = line.split(",").map((s) => s.trim());
-        const num = (s: string) => {
-          const n = Number(s);
-          return Number.isFinite(n) && s !== "[N/A]" && s !== "[Not Supported]" ? n : null;
-        };
-        const displayActive = f[11] === undefined ? null : f[11].toLowerCase() === "enabled";
-        const name = f[1] ?? "NVIDIA GPU";
-        return {
-          index: num(f[0]) ?? 0,
-          vendor: "nvidia" as const,
-          name,
-          vramTotalMb: num(f[2]),
-          vramUsedMb: num(f[3]),
-          utilPct: num(f[4]),
-          tempC: num(f[5]),
-          powerDrawW: num(f[6]),
-          powerLimitW: num(f[7]),
-          pcieGen: num(f[8]),
-          // capability (max) drives the PCIe label; current idles down to x1
-          pcieWidth: num(f[10]) ?? num(f[9]),
-          displayActive,
-          role: gpuRole(name, displayActive, extraDisplayNames),
-        };
-      });
+    return parseNvidiaSmi(out, extraDisplayNames);
   } catch {
     return [];
   }

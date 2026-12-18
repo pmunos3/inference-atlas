@@ -15,8 +15,8 @@ mode recolors everything from your live `colors.toml` (gpuwatch-style).
 ## Features
 
 - **View 1 — Layout:** top-down board with CPU (per-core load heatmap, clock,
-  temp), DRAM (DIMM slot tiles when `dmidecode` is available, used/cached/free
-  bar), an **inference pool** card grouping every compute GPU (VRAM/util bars,
+  temp), DRAM (DIMM slot tiles when `dmidecode` is available, per-DIMM
+  estimated used-memory bars, used/cached/free bar), an **inference pool** card grouping every compute GPU (VRAM/util bars,
   power, temp per row), a separate **Display / OS** card for the GPU driving
   your monitors (detected via `display_active`, display-class names, or
   `gpu_display_names`), and **one card + one dedicated bus lane per disk**
@@ -25,7 +25,8 @@ mode recolors everything from your live `colors.toml` (gpuwatch-style).
   transfer; idle traces are dim and solid. Every link carries a rounded label
   pill at its midpoint so it stays readable. Cards and the canvas are sized to
   their content — more GPUs or disks makes the board grow, not scroll awkwardly.
-- **View 2 — Inference:** engine auto-detection, model block bar (segmented,
+- **View 2 — Inference:** every online engine gets its own listing (separate
+  cards: phase, tok/s, model rows), model block bar (segmented,
   colored by residency: VRAM terracotta / RAM sand / disk grey / split striped),
   quantization, param count, context length, KV-cache, GPU/CPU layer split,
   tokens/sec badge + footer readout, phase (idle/prefill/decode).
@@ -41,6 +42,10 @@ mode recolors everything from your live `colors.toml` (gpuwatch-style).
   uses — including mode detection and key aliases), `dark`, or `auto`
   (omarchy when a theme is installed, else claude). Toggle in the header or
   set `theme = ` in config; the choice persists in localStorage.
+- **Remote fleet:** `remote_hosts` lists SSH aliases; each is probed
+  gpuwatch-style (`ssh -o BatchMode=yes … nvidia-smi`) and its GPUs join the
+  pool with a host badge, next to a per-host reachability strip. Unreachable
+  hosts degrade to an error entry — never a failed snapshot. Results cache 15 s.
 - **Degrades gracefully:** missing `dmidecode`, no NVIDIA, no engine, no `lsblk`
   all render placeholders instead of crashing.
 
@@ -75,6 +80,8 @@ model_dirs = ["~/.ollama/models", "/mnt/data"]   # scanned to tag the disk holdi
 theme = "auto"                   # auto | claude | omarchy | dark
 token_probe_s = 10               # seconds between tok/s probe transactions; 0 = off
 gpu_display_names = []            # extra substrings marking a GPU as display/OS-only
+remote_hosts = []                 # SSH aliases probed gpuwatch-style for remote GPUs
+bind = "127.0.0.1"               # set to "0.0.0.0" or a tailnet IP to expose the UI
 open = true
 ```
 
@@ -84,7 +91,7 @@ Keep the atlas in a predictable floating window:
 
 ```conf
 windowrulev2 = float, class:^(inference-atlas)$, title:^(Inference Atlas)$
-windowrulev2 = size 1300 900, class:^(inference-atlas)$, title:^(Inference Atlas)$
+windowrulev2 = size 1300 864, class:^(inference-atlas)$, title:^(Inference Atlas)$
 ```
 
 (If your browser opens it in a tab instead, rule on the browser class or use

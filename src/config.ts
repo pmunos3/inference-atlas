@@ -15,6 +15,10 @@ export interface AtlasConfig {
   tokenProbeS: number;
   /** Extra substrings that mark a GPU as display/OS-only. */
   gpuDisplayNames: string[];
+  /** SSH aliases of remote hosts to probe for GPUs (gpuwatch-style remote access). */
+  remoteHosts: string[];
+  /** Bind address for the HTTP server (default: loopback only). */
+  bind: string;
 }
 
 export const DEFAULT_CONFIG: AtlasConfig = {
@@ -36,6 +40,8 @@ export const DEFAULT_CONFIG: AtlasConfig = {
   theme: "auto",
   tokenProbeS: 10,
   gpuDisplayNames: [],
+  remoteHosts: [],
+  bind: "127.0.0.1",
 };
 
 export function configPath(): string {
@@ -119,6 +125,8 @@ export function loadConfig(): AtlasConfig {
     if (Array.isArray(t.model_dirs)) cfg.modelDirs = (t.model_dirs as string[]).map(expandTilde);
     if (typeof t.token_probe_s === "number") cfg.tokenProbeS = Math.min(3600, Math.max(0, t.token_probe_s));
     if (Array.isArray(t.gpu_display_names)) cfg.gpuDisplayNames = (t.gpu_display_names as string[]).map(String);
+    if (Array.isArray(t.remote_hosts)) cfg.remoteHosts = (t.remote_hosts as string[]).map(String);
+    if (typeof t.bind === "string" && t.bind.length > 0) cfg.bind = t.bind;
   } catch {
     // fall back to defaults on parse errors
   }

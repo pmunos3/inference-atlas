@@ -8,19 +8,19 @@ import { gpuRole } from "./collectors/gpu";
 import type { CardLayout, GpuInfo, Layout, Snapshot, TraceLayout } from "./types";
 
 export const LAYOUT_W = 1280;
-const HEADER_H = 72;
-const PAD = 24;
-const CARD_GAP = 20;
-const TRACE_BAND_H = 76; // lane space between the top row and the disk row
-const DISK_ROW_H = 150;
-const FOOTER_GAP = 28;
-const FOOTER_H = 34;
+const HEADER_H = 40;
+const PAD = 16;
+const CARD_GAP = 14;
+const TRACE_BAND_H = 44; // lane space between the top row and the disk row
+const DISK_ROW_H = 120;
+const FOOTER_GAP = 14;
+const FOOTER_H = 26;
 
 // content metrics
-const CARD_TITLE_H = 46; // title + subtitle zone
-const GPU_ROW_H = 58; // one inference-GPU row in the pool card
-const DISPLAY_ROW_H = 34; // one display-GPU row
-const CARD_MIN_H = 240;
+const CARD_TITLE_H = 42; // title + subtitle zone
+const GPU_ROW_H = 44; // one inference-GPU row in the pool card
+const DISPLAY_ROW_H = 30; // one display-GPU row
+const CARD_MIN_H = 208;
 const CARD_PADDING = 14;
 
 function roleOf(g: GpuInfo): "inference" | "display" {
