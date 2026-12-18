@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Inference Atlas
+Comment=Live hardware + LLM inference visualization for Omarchy
+Exec=inference-atlas
+Icon=inference-atlas
+Terminal=false
+Categories=System;Monitor;Science;
+Keywords=hardware;gpu;llm;inference;monitor;omarchy;
+StartupNotify=false

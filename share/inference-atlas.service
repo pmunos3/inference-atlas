@@ -1,0 +1,13 @@
+[Unit]
+Description=Inference Atlas hardware + inference visualization server
+Documentation=https://github.com/pmunos3/inference-atlas
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/inference-atlas --no-open
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- Inference Atlas icon: stylized motherboard with terracotta accent -->
+  <rect width="128" height="128" rx="24" fill="#1F1E1C"/>
+  <!-- board traces -->
+  <g stroke="#8A8578" stroke-width="2" fill="none" opacity="0.7">
+    <path d="M24 40 H56 V64"/>
+    <path d="M104 40 H72 V64"/>
+    <path d="M64 64 V92"/>
+    <path d="M24 88 H48"/>
+  </g>
+  <!-- CPU -->
+  <rect x="48" y="48" width="32" height="32" rx="6" fill="#F5F1EA"/>
+  <rect x="56" y="56" width="16" height="16" rx="3" fill="#D97757"/>
+  <!-- GPU -->
+  <rect x="16" y="24" width="28" height="20" rx="4" fill="#C9A87C"/>
+  <rect x="84" y="24" width="28" height="20" rx="4" fill="#C9A87C"/>
+  <!-- DRAM sticks -->
+  <g fill="#B8B2A7">
+    <rect x="20" y="80" width="6" height="20" rx="2"/>
+    <rect x="30" y="80" width="6" height="20" rx="2"/>
+    <rect x="40" y="80" width="6" height="20" rx="2"/>
+  </g>
+  <!-- storage -->
+  <rect x="88" y="80" width="24" height="16" rx="3" fill="#D97757" opacity="0.85"/>
+  <!-- activity dot -->
+  <circle cx="64" cy="104" r="4" fill="#D97757"/>
+</svg>

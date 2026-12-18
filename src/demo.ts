@@ -1,0 +1,108 @@
+// Demo/simulation mode: synthesizes a plausible snapshot with no GPU or engine.
+import type { Snapshot } from "./types";
+
+const t0 = Date.now();
+
+function wave(period: number, phase = 0): number {
+  return (Math.sin(((Date.now() - t0) / period) * Math.PI * 2 + phase) + 1) / 2;
+}
+
+export function demoSnapshot(): Snapshot {
+  const load = Math.round(wave(9000) * 70 + 10);
+  const gpuUtil = Math.round(wave(6000, 1) * 85 + 5);
+  const vramUsed = Math.round(6000 + wave(12000, 2) * 4000);
+  return {
+    ts: Date.now(),
+    host: "demo",
+    demo: true,
+    cpu: {
+      model: "AMD Ryzen 9 7950X (demo)",
+      cores: 16,
+      threads: 32,
+      loadPct: load,
+      perCore: Array.from({ length: 32 }, (_, i) => ({ idx: i, pct: Math.round(wave(3000 + i * 137, i) * 100) })),
+      clockMHz: 4200 + Math.round(wave(5000) * 1200),
+      tempC: Math.round((45 + wave(8000) * 30) * 10) / 10,
+    },
+    mem: {
+      totalKb: 67108864,
+      freeKb: 8388608,
+      availableKb: 25165824,
+      cachedKb: 12582912,
+      buffersKb: 2097152,
+      swapTotalKb: 0,
+      swapFreeKb: 0,
+      dimms: [
+        { slot: "DIMM_A1", sizeMb: 32768, speedMts: 5600, type: "DDR5", populated: true },
+        { slot: "DIMM_A2", sizeMb: 32768, speedMts: 5600, type: "DDR5", populated: true },
+        { slot: "DIMM_B1", sizeMb: 0, speedMts: null, type: null, populated: false },
+        { slot: "DIMM_B2", sizeMb: 0, speedMts: null, type: null, populated: false },
+      ],
+      dimmSource: "dmidecode",
+    },
+    gpus: [
+      {
+        index: 0,
+        vendor: "nvidia",
+        name: "NVIDIA GeForce RTX 4090 (demo)",
+        vramTotalMb: 24576,
+        vramUsedMb: vramUsed,
+        utilPct: gpuUtil,
+        tempC: Math.round(52 + wave(7000) * 18),
+        powerDrawW: Math.round(120 + wave(4000) * 380),
+        powerLimitW: 450,
+        pcieGen: 4,
+        pcieWidth: 16,
+      },
+    ],
+    disks: [
+      {
+        name: "nvme0n1",
+        model: "Samsung SSD 990 PRO 2TB (demo)",
+        transport: "nvme",
+        sizeBytes: 2000398934016,
+        mountpoint: "/",
+        usedBytes: 800000000000,
+        readMBs: Math.round(wave(3000) * 3400) / 10,
+        writeMBs: Math.round(wave(5000, 1) * 1200) / 10,
+        tempC: 41,
+        holdsModel: true,
+      },
+      {
+        name: "sda",
+        model: "Seagate Archive 8TB (demo)",
+        transport: "sata",
+        sizeBytes: 8001563222016,
+        mountpoint: "/mnt/archive",
+        usedBytes: 6100000000000,
+        readMBs: 0,
+        writeMBs: 0,
+        tempC: null,
+        holdsModel: false,
+      },
+    ],
+    engines: [
+      {
+        kind: "llamacpp",
+        url: "demo://llamacpp",
+        online: true,
+        models: [
+          {
+            name: "llama-3.1-70B-instruct-Q4_K_M.gguf",
+            sizeBytes: 42500000000,
+            vramBytes: vramUsed * 1024 * 1024,
+            quant: "Q4_K_M",
+            params: "70.6B",
+            ctxLen: 8192,
+            layersGpu: 62,
+            layersCpu: 18,
+            kvCacheBytes: 2147483648,
+          },
+        ],
+        tokensSec: Math.round(wave(2500, 0.5) * 40 + 5),
+        phase: wave(15000) > 0.3 ? "decode" : "prefill",
+        error: null,
+      },
+    ],
+  };
+}

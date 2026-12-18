@@ -1,0 +1,10 @@
+{
+  "name": "inference-atlas",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bin/build",
+    "test": "bin/test"
+  }
+}

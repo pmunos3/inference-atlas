@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Build the inference-atlas single-file binary.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p dist
+bun build src/index.ts --compile --outfile dist/inference-atlas
+echo "built: dist/inference-atlas"

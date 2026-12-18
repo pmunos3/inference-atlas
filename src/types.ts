@@ -1,0 +1,130 @@
+// Shared data types for Inference Atlas snapshots.
+
+export interface GpuInfo {
+  index: number;
+  vendor: "nvidia" | "amd" | "intel" | "unknown";
+  name: string;
+  vramTotalMb: number | null;
+  vramUsedMb: number | null;
+  utilPct: number | null;
+  tempC: number | null;
+  powerDrawW: number | null;
+  powerLimitW: number | null;
+  pcieGen: number | null;
+  pcieWidth: number | null;
+}
+
+export interface CoreLoad {
+  idx: number;
+  pct: number;
+}
+
+export interface CpuInfo {
+  model: string;
+  cores: number;
+  threads: number;
+  loadPct: number | null;
+  perCore: CoreLoad[];
+  clockMHz: number | null;
+  tempC: number | null;
+}
+
+export interface DimmSlot {
+  slot: string;
+  sizeMb: number | null;
+  speedMts: number | null;
+  type: string | null;
+  populated: boolean;
+}
+
+export interface MemInfo {
+  totalKb: number;
+  freeKb: number;
+  availableKb: number;
+  cachedKb: number;
+  buffersKb: number;
+  swapTotalKb: number;
+  swapFreeKb: number;
+  dimms: DimmSlot[];
+  dimmSource: "dmidecode" | "unavailable";
+}
+
+export interface DiskInfo {
+  name: string;
+  model: string;
+  transport: string;
+  sizeBytes: number;
+  mountpoint: string | null;
+  usedBytes: number | null;
+  readMBs: number | null;
+  writeMBs: number | null;
+  tempC: number | null;
+  holdsModel: boolean;
+}
+
+export interface EngineModelInfo {
+  name: string;
+  sizeBytes: number | null;
+  vramBytes: number | null;
+  quant: string | null;
+  params: string | null;
+  ctxLen: number | null;
+  layersGpu: number | null;
+  layersCpu: number | null;
+  kvCacheBytes: number | null;
+}
+
+export type EngineKind = "ollama" | "llamacpp" | "vllm" | "lmstudio";
+
+export interface EngineInfo {
+  kind: EngineKind;
+  url: string;
+  online: boolean;
+  models: EngineModelInfo[];
+  tokensSec: number | null;
+  phase: string | null;
+  error: string | null;
+}
+
+export interface Snapshot {
+  ts: number;
+  host: string;
+  demo: boolean;
+  cpu: CpuInfo | null;
+  mem: MemInfo | null;
+  gpus: GpuInfo[];
+  disks: DiskInfo[];
+  engines: EngineInfo[];
+}
+
+// ---- Layout engine types (pure geometry, no DOM) ----
+
+export interface CardLayout {
+  id: string;
+  kind: "gpu" | "cpu" | "mem" | "disk";
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  ref: number; // index into snapshot.gpus or snapshot.disks
+}
+
+export interface TraceLayout {
+  id: string;
+  from: string; // card id
+  to: string; // card id
+  label: string;
+  d: string; // SVG path
+  active: boolean;
+  color: string;
+  speed: number; // 0..1 animation speed factor
+}
+
+export interface Layout {
+  width: number;
+  height: number;
+  headerH: number;
+  cards: CardLayout[];
+  traces: TraceLayout[];
+  footerBar: { x: number; y: number; w: number; h: number };
+}
