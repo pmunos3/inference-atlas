@@ -55,6 +55,35 @@
   #views { display: flex; gap: 4px; }
   #nodes { display: flex; gap: 4px; padding-right: 10px; margin-right: 2px; border-right: 1px solid var(--border); }
   .nodebtn.err { opacity: 0.55; }
+  #settings-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.35); display: none; z-index: 30; }
+  #settings-panel {
+    position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%);
+    width: 580px; max-width: 92vw; max-height: 84vh; overflow-y: auto; display: none; z-index: 31;
+    background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+    padding: 18px 20px; box-shadow: 0 12px 40px rgba(0,0,0,0.25);
+  }
+  #settings-panel h2 { font-family: var(--serif); font-size: 17px; font-weight: 600; margin-bottom: 4px; }
+  .set-hint { color: var(--muted); font-size: 11px; font-family: var(--mono); margin-bottom: 14px; }
+  .set-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .set-row > label { width: 140px; flex: 0 0 140px; color: var(--muted); font-size: 12px; }
+  .set-row input, .set-row select {
+    flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 10px; padding: 6px 10px; font-family: var(--mono); font-size: 12px;
+  }
+  .set-row input:focus, .set-row select:focus { outline: none; border-color: var(--accent); }
+  .conn-row { display: flex; gap: 6px; margin-bottom: 6px; }
+  .conn-row input { flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 6px 10px; font-family: var(--mono); font-size: 12px; }
+  .conn-row input:focus { outline: none; border-color: var(--accent); }
+  #settings-panel button {
+    background: var(--card); color: var(--text); border: 1px solid var(--border);
+    border-radius: 10px; padding: 5px 12px; font-family: var(--sans); font-size: 12px; cursor: pointer;
+    transition: all 200ms ease-in-out;
+  }
+  #settings-panel button:hover { border-color: var(--accent); }
+  #settings-panel button.active { background: var(--accent); color: #FFFDF9; border-color: var(--accent); }
+  #set-status { font-family: var(--mono); font-size: 11px; color: var(--muted); min-height: 16px; margin-top: 6px; }
+  #set-info { font-family: var(--mono); font-size: 11px; color: var(--muted); word-break: break-all; }
+  .set-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; }
 </style>
 </head>
 <body>
@@ -62,7 +91,6 @@
   <h1>Inference Atlas</h1>
   <span class="subtitle" id="subtitle">connecting…</span>
   <span class="badge" id="tps-badge" style="display:none" title="measured decode rate (probe transaction)"></span>
-  <span class="badge" id="fleet-badge" style="display:none" title="remote fleet (SSH-probed)"></span>
   <div class="controls">
     <span id="nodes" style="display:none"></span>
     <span id="views">
@@ -72,6 +100,7 @@
     <button id="btn-theme" title="Cycle Claude / Omarchy / dark">theme</button>
     <button id="btn-demo" title="Simulation mode">demo</button>
     <button id="btn-export" title="Download snapshot JSON">export</button>
+    <button id="btn-settings" title="Settings (hotkey S)">settings</button>
   </div>
 </header>
 <div class="legend" id="legend">
@@ -82,6 +111,25 @@
 </div>
 <div id="stage"><svg id="svg" xmlns="http://www.w3.org/2000/svg"></svg></div>
 <div class="tooltip" id="tooltip"></div>
+<div id="settings-overlay"></div>
+<div id="settings-panel">
+  <h2>Settings</h2>
+  <div class="set-hint">hotkeys: S settings · T theme · D demo · 1/2 views · [ ] nodes · E export · Esc close</div>
+  <div class="set-row"><label for="set-theme">theme</label>
+    <select id="set-theme"><option value="claude">claude</option><option value="omarchy">omarchy</option><option value="dark">dark</option><option value="auto">auto</option></select></div>
+  <div class="set-row"><label for="set-demo">demo mode</label><input type="checkbox" id="set-demo" style="flex:0 0 auto;width:16px"></div>
+  <div class="set-row"><label for="set-probe">token probe (s, 0=off)</label><input type="number" id="set-probe" min="0" max="3600" step="1"></div>
+  <div class="set-row"><label for="set-poll">poll rate (Hz)</label><input type="number" id="set-poll" min="2" max="10" step="1"></div>
+  <div class="set-row" style="align-items:flex-start"><label>node connections</label>
+    <div style="flex:1"><div id="set-conns"></div>
+    <button id="btn-add-conn" type="button">+ add connection</button></div></div>
+  <div class="set-row"><label>server</label><div id="set-info" style="flex:1"></div></div>
+  <div id="set-status"></div>
+  <div class="set-actions">
+    <button id="btn-set-cancel" type="button">cancel</button>
+    <button id="btn-set-save" type="button" class="active">save</button>
+  </div>
+</div>
 
 <script>
 const svg = document.getElementById("svg");
@@ -274,7 +322,6 @@ function drawCard(c) {
     for (const gpu of infer) {
       const nm = shortGpuName(gpu.name);
       label(g, c.x + pad, ty + 10, nm);
-      if (gpu.host) hostBadge(g, c.x + pad + nm.length * 6.8, ty + 10, gpu.host);
       const right = `${gpu.utilPct ?? "—"}% · ${gpu.vramUsedMb ?? "?"}/${gpu.vramTotalMb ?? "?"}MB · ${gpu.powerDrawW != null ? gpu.powerDrawW.toFixed(0) + "W" : "—"} · ${gpu.tempC != null ? gpu.tempC + "°C" : "—"}`;
       const rt = el("text", { x: c.x + pad + innerW, y: ty + 10, "text-anchor": "end", class: "stat-line" }, g);
       rt.textContent = right;
@@ -294,7 +341,6 @@ function drawCard(c) {
       const nm = shortGpuName(gpu.name);
       label(g, c.x + pad, ty + 10, nm);
       const rt = el("text", { x: c.x + pad + innerW, y: ty + 10, "text-anchor": "end", class: "stat-line" }, g);
-      if (gpu.host) hostBadge(g, c.x + pad + nm.length * 6.8, ty + 10, gpu.host);
       rt.textContent = `${gpu.utilPct ?? "—"}% · ${gpu.vramUsedMb ?? "?"}/${gpu.vramTotalMb ?? "?"}MB${gpu.displayActive ? " · drives display" : ""}`;
       bar(c.x + pad, ty + 15, innerW, 4, [{ frac: (gpu.utilPct ?? 0) / 100, color: "var(--grey)", label: "util", tip: `${nm} utilization: ${gpu.utilPct ?? "?"}%` }]);
       ty += 30;
@@ -381,13 +427,6 @@ function drawCard(c) {
   }
 }
 
-function hostBadge(g, x, yBase, host) {
-  const w = 10 + host.length * 5.8;
-  el("rect", { x, y: yBase - 10, width: w, height: 13, rx: 6.5, fill: "none", stroke: "var(--accent)", opacity: 0.75 }, g);
-  const t = el("text", { x: x + w / 2, y: yBase, "text-anchor": "middle", "font-size": 8.5, fill: "var(--accent)", "font-family": "var(--mono)" }, g);
-  t.textContent = host;
-  tip(t, `remote host · ${host} (probed over SSH)`);
-}
 function title(g, x, y, text) { const t = el("text", { x, y, class: "card-title" }, g); t.textContent = text; }
 function sub(g, x, y, text) { const t = el("text", { x, y, class: "stat-line" }, g); t.textContent = text; }
 function label(g, x, y, text) { const t = el("text", { x, y, class: "stat-line" }, g); t.textContent = text; }
@@ -453,15 +492,6 @@ function updateHeader() {
   const nEng = snap.engines.filter((e) => e.online).length;
   document.getElementById("subtitle").textContent =
     `${view === "layout" ? "Layout" : "Inference"} · ${phase} phase · ${model}${nEng > 1 ? ` · ${nEng} engines` : ""}${snap.demo ? " · DEMO" : ""} · ${snap.host}`;
-  const fb = document.getElementById("fleet-badge");
-  if (fb) {
-    const rh = snap.remoteHosts || [];
-    if (rh.length) {
-      fb.style.display = "";
-      fb.textContent = "fleet: " + rh.map(h => h.host + (h.ok ? (h.gpuCount ? ` \u2713${h.gpuCount}` : " \u2713") : " \u2717")).join(" \u00b7 ");
-      fb.title = rh.map(h => `${h.host}: ${h.ok ? `${h.gpuCount} GPU(s)` : (h.error || "unreachable")}`).join("\n");
-    } else { fb.style.display = "none"; }
-  }
   // tok/s badge: visible in BOTH views whenever a rate has been measured
   const badge = document.getElementById("tps-badge");
   if (engine && engine.tokensSec) {
@@ -573,6 +603,118 @@ el("rect", { x: 3, width: 3, height: 6, fill: "var(--sand)" }, pat);
   refresh();
   setInterval(refreshNodeStatus, 5000);
 })();
+
+// ---- settings panel (backend: /api/settings) ----
+const settingsVisible = () => document.getElementById("settings-panel").style.display === "block";
+function connRow(entry) {
+  const m = String(entry || "").match(/^(.*?)\s*=\s*(https?:\/\/\S+)$/);
+  const row = document.createElement("div");
+  row.className = "conn-row";
+  const ni = document.createElement("input");
+  ni.placeholder = "name"; ni.value = m ? m[1] : ""; ni.style.flex = "0 0 130px";
+  const ui = document.createElement("input");
+  ui.placeholder = "http://host:port"; ui.value = m ? m[2] : String(entry || "");
+  const rb = document.createElement("button");
+  rb.type = "button"; rb.textContent = "\u2715"; rb.title = "remove";
+  rb.onclick = () => row.remove();
+  row.append(ni, ui, rb);
+  document.getElementById("set-conns").appendChild(row);
+}
+async function openSettings() {
+  let st = null;
+  try { st = await fetch("/api/settings").then(r => r.json()); } catch {}
+  if (!st) return;
+  document.getElementById("set-theme").value = st.theme || "claude";
+  document.getElementById("set-demo").checked = !!st.demo;
+  document.getElementById("set-probe").value = st.tokenProbeS ?? 10;
+  document.getElementById("set-poll").value = st.pollHz ?? 2;
+  const wrap = document.getElementById("set-conns");
+  wrap.innerHTML = "";
+  for (const entry of (st.nodeUrls || [])) connRow(entry);
+  document.getElementById("set-info").textContent =
+    `bind ${st.bind}:${st.port} · engines: ${(st.engineUrls || []).join(", ") || "—"}`;
+  document.getElementById("set-status").textContent = "";
+  document.getElementById("settings-overlay").style.display = "block";
+  document.getElementById("settings-panel").style.display = "block";
+}
+function closeSettings() {
+  document.getElementById("settings-overlay").style.display = "none";
+  document.getElementById("settings-panel").style.display = "none";
+}
+async function saveSettings() {
+  const conns = [];
+  for (const row of document.getElementById("set-conns").children) {
+    const [ni, ui] = row.children;
+    const name = ni.value.trim(), url = ui.value.trim();
+    if (!url) continue;
+    conns.push(name ? name + "=" + url : url);
+  }
+  const body = {
+    theme: document.getElementById("set-theme").value,
+    demo: document.getElementById("set-demo").checked,
+    tokenProbeS: Number(document.getElementById("set-probe").value),
+    pollHz: Number(document.getElementById("set-poll").value),
+    nodeUrls: conns,
+  };
+  try {
+    const r = await fetch("/api/settings", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    }).then(r => r.json());
+    const st = document.getElementById("set-status");
+    if (!r.ok) { st.textContent = "save failed"; return; }
+    st.textContent = "saved — config.toml updated";
+    // apply theme locally (auto resolves through the server like first paint)
+    const selTheme = r.settings.theme;
+    if (selTheme === "auto") {
+      try { const t = await fetch("/api/theme").then(x => x.json()); theme = t.configured ?? "claude"; }
+      catch { theme = "claude"; }
+    } else { theme = selTheme; }
+    demoMode = !!r.settings.demo;
+    document.getElementById("btn-demo").classList.toggle("active", demoMode);
+    await applyTheme();
+    await loadNodes(); // node tabs follow saved node_urls
+    if (node !== "local" && !nodeList.some(n => n.id === node)) {
+      const fr = nodeList.find(n => !n.local);
+      node = fr ? fr.id : "local";
+      try { localStorage.setItem("atlas-node", node); } catch {}
+      syncNodeUI();
+    }
+    refresh();
+  } catch (e) {
+    document.getElementById("set-status").textContent = "error: " + e;
+  }
+}
+document.getElementById("btn-settings").onclick = openSettings;
+document.getElementById("btn-add-conn").onclick = () => connRow("");
+document.getElementById("btn-set-cancel").onclick = closeSettings;
+document.getElementById("btn-set-save").onclick = saveSettings;
+document.getElementById("settings-overlay").onclick = closeSettings;
+
+// ---- hotkeys ----
+function cycleNode(dir) {
+  const ids = ["local", ...nodeList.filter(n => !n.local).map(n => n.id)];
+  if (ids.length < 2) return;
+  let i = ids.indexOf(node); if (i < 0) i = 0;
+  setNode(ids[(i + dir + ids.length) % ids.length]);
+}
+document.addEventListener("keydown", (ev) => {
+  const tag = (ev.target.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "select" || ev.target.isContentEditable) {
+    if (ev.key === "Escape" && settingsVisible()) closeSettings();
+    return;
+  }
+  if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+  const k = ev.key.toLowerCase();
+  if (k === "escape") { if (settingsVisible()) closeSettings(); return; }
+  if (settingsVisible()) return; // panel owns its keys while open
+  if (k === "s" || k === ",") openSettings();
+  else if (k === "t") document.getElementById("btn-theme").click();
+  else if (k === "d") document.getElementById("btn-demo").click();
+  else if (k === "1") setView("layout");
+  else if (k === "2") setView("inference");
+  else if (k === "e") document.getElementById("btn-export").click();
+  else if (k === "[" || k === "]") cycleNode(k === "[" ? -1 : 1);
+});
 
 setInterval(refresh, 1000);
 </script>

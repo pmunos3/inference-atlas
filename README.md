@@ -33,8 +33,10 @@ mode recolors everything from your live `colors.toml` (gpuwatch-style).
   Tokens/sec is measured by the app itself: a small probe transaction
   ("The quick brown fox", 24 tokens) runs against each engine with a loaded
   model every `token_probe_s` seconds — Ollama reports exact
-  `eval_count`/`eval_duration`; OpenAI-compatible servers are timed wall-clock
-  against `usage.completion_tokens`.
+  `eval_count`/`eval_duration`; OpenAI-compatible servers prefer the
+  server-reported `timings.predicted_per_second` (llama.cpp) and fall back to
+  wall-clock vs `usage.completion_tokens`. Preferring server timings keeps the
+  badge honest when the engine serializes probes behind `--parallel 1`.
 - **Demo mode:** `--demo` or the `demo` button simulates the spec's reference
   hardware (RTX 4090 / Ryzen 9 7950X) when no engine or GPU is present.
 - **Theme:** `claude`, `omarchy` (reads the live Omarchy palette from
@@ -42,15 +44,19 @@ mode recolors everything from your live `colors.toml` (gpuwatch-style).
   uses — including mode detection and key aliases), `dark`, or `auto`
   (omarchy when a theme is installed, else claude). Toggle in the header or
   set `theme = ` in config; the choice persists in localStorage.
-- **Remote fleet:** `remote_hosts` lists SSH aliases; each is probed
-  gpuwatch-style (`ssh -o BatchMode=yes … nvidia-smi`) and its GPUs join the
-  pool with a host badge, next to a per-host reachability strip. Unreachable
-  hosts degrade to an error entry — never a failed snapshot. Results cache 15 s.
-- **Multi-node mirroring:** `node_urls` lists other atlas instances
-  (`"name=http://host:port"`); each becomes a node tab in the header. The
-  server proxies the selected node's snapshot/layout (`?node=<id>`), so one
-  window can mirror a remote system while keeping the local node as its own
-  tab. Unknown or unreachable nodes degrade to an error tab, never a crash.
+- **Multi-node mirroring (gpuwatch-style remote access):** `node_urls` lists
+  other atlas instances (`"name=http://host:port"`); each becomes a node tab in
+  the header and renders that host's own full inference layout. The server
+  proxies the selected node's snapshot/layout (`?node=<id>`), so one window can
+  mirror a remote system while keeping the local node as its own tab. Unknown
+  or unreachable nodes degrade to an error tab, never a crash. Connections are
+  managed live from the settings panel — no restart, no editing config by hand.
+- **Settings + hotkeys:** press `S` (or the settings button) for the in-app
+  settings panel: theme, demo mode, token-probe interval, poll rate, and node
+  connections — saved straight back to `config.toml` via `/api/settings`
+  (comments and untouched lines preserved). Hotkeys: `S`/`,` settings ·
+  `T` theme · `D` demo · `1`/`2` views · `[`/`]` cycle nodes · `E` export ·
+  `Esc` close.
 - **Degrades gracefully:** missing `dmidecode`, no NVIDIA, no engine, no `lsblk`
   all render placeholders instead of crashing.
 
@@ -79,13 +85,12 @@ port = 8790
 poll_hz = 2                      # 2–10
 engine_urls = [                  # engines bound to non-localhost IPs (e.g. tailnet)
   "http://127.0.0.1:11434",
-  "http://100.64.0.1:11434",
+  "http://192.0.2.55:11434",     # example: documentation-range IP, replace with yours
 ]
 model_dirs = ["~/.ollama/models", "/mnt/data"]   # scanned to tag the disk holding models
 theme = "auto"                   # auto | claude | omarchy | dark
 token_probe_s = 10               # seconds between tok/s probe transactions; 0 = off
 gpu_display_names = []            # extra substrings marking a GPU as display/OS-only
-remote_hosts = []                 # SSH aliases probed gpuwatch-style for remote GPUs
 node_urls = []                    # other atlas instances to mirror as node tabs: "name=http://host:port"
 bind = "127.0.0.1"               # set to "0.0.0.0" or a tailnet IP to expose the UI
 open = true
@@ -95,9 +100,11 @@ open = true
 
 Keep the atlas in a predictable floating window:
 
-```conf
-windowrulev2 = float, class:^(inference-atlas)$, title:^(Inference Atlas)$
-windowrulev2 = size 1300 864, class:^(inference-atlas)$, title:^(Inference Atlas)$
+Omarchy 0.57+ uses Lua config — add to `~/.config/hypr/looknfeel.lua`:
+
+```lua
+o.window({ class = "inference-atlas", title = "Inference Atlas" },
+  { float = true, size = "1300 864" })
 ```
 
 (If your browser opens it in a tab instead, rule on the browser class or use
@@ -133,8 +140,8 @@ the binary to `/usr/bin/inference-atlas` plus the `.desktop` entry.
 | Disk I/O | `/sys/block/*/stat` sector deltas |
 | NVMe temp | `/sys/class/block/*/device/hwmon/*/temp1_input` |
 | Model residency | scan `model_dirs` for largest file → matching disk |
-| Engines | Ollama `/api/ps`, llama.cpp `/props` + `/metrics`, vLLM `/v1/models`, LM Studio |
-| Tokens/sec | app-side probe transactions (Ollama exact eval stats; wall-clock vs usage tokens) |
+| Engines | Ollama `/api/ps`, llama.cpp `/props`, vLLM `/v1/models`, LM Studio |
+| Tokens/sec | app-side probe transactions (Ollama exact eval stats; server-reported timings preferred, wall-clock fallback) |
 | Omarchy theme | `~/.local/state/omarchy/current/theme/colors.toml` + `theme.name` |
 
 ## Tests

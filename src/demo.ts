@@ -15,7 +15,6 @@ export function demoSnapshot(): Snapshot {
     ts: Date.now(),
     host: "demo",
     demo: true,
-    remoteHosts: [{ host: "omarchy-tuf17", ok: true, error: null, gpuCount: 1 }],
     cpu: {
       model: "AMD Ryzen 9 7950X (demo)",
       cores: 16,

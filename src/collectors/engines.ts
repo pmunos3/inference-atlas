@@ -90,8 +90,16 @@ async function runProbe(base: string, kind: string, model: string): Promise<numb
     signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
   });
   if (!res.ok) return null;
-  const j = (await res.json()) as { usage?: { completion_tokens?: number } };
+  const j = (await res.json()) as {
+    usage?: { completion_tokens?: number };
+    timings?: { predicted_per_second?: number };
+  };
   const ms = Date.now() - t0;
+  // Prefer the server's own decode timing (llama.cpp `timings`): wall clock
+  // includes queue wait behind real traffic (--parallel 1) and reads as a
+  // crawl even when decode is fast.
+  const native = j.timings?.predicted_per_second;
+  if (native && native > 0) return native;
   const n = j.usage?.completion_tokens;
   if (n && ms > 0) return (n * 1000) / ms;
   return null;

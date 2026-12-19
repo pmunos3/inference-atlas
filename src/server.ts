@@ -1,11 +1,10 @@
 // HTTP server: serves the UI and a JSON snapshot API, polls collectors.
-import { loadConfig, type AtlasConfig } from "./config";
+import { loadConfig, saveConfigChanges, type AtlasConfig } from "./config";
 import { collectCpu } from "./collectors/cpu";
 import { collectMem } from "./collectors/memory";
 import { collectGpus } from "./collectors/gpu";
 import { collectDisks } from "./collectors/storage";
 import { detectEngines, setProbeInterval } from "./collectors/engines";
-import { collectRemote } from "./collectors/remote";
 import { demoSnapshot } from "./demo";
 import { computeLayout } from "./layout";
 import { loadOmarchyTheme, omarchyPalette } from "./theme";
@@ -27,23 +26,18 @@ const EMPTY_SNAPSHOT = (demo: boolean): Snapshot => ({
   gpus: [],
   disks: [],
   engines: [],
-  remoteHosts: [],
 });
 
 export async function collectSnapshot(cfg: AtlasConfig): Promise<Snapshot> {
   if (cfg.demo) return demoSnapshot();
-  const [cpu, mem, gpus, disks, engines, remote] = await Promise.all([
+  const [cpu, mem, gpus, disks, engines] = await Promise.all([
     collectCpu(),
     collectMem(),
     collectGpus(cfg.gpuDisplayNames),
     collectDisks(cfg.modelDirs),
     detectEngines(cfg.engineUrls),
-    collectRemote(cfg.remoteHosts, cfg.gpuDisplayNames),
   ]);
-  return {
-    ts: Date.now(), host: hostname(), demo: false, cpu, mem,
-    gpus: [...gpus, ...remote.gpus], disks, engines, remoteHosts: remote.statuses,
-  };
+  return { ts: Date.now(), host: hostname(), demo: false, cpu, mem, gpus, disks, engines };
 }
 
 // Theme resolution for the UI. "omarchy" and "auto" (when an Omarchy theme is
@@ -79,20 +73,27 @@ export function startServer(cfg: AtlasConfig = loadConfig()): ServerHandles {
 
   // Remote atlas nodes mirrored as switchable tabs. Each entry is
   // "name=http://host:port" or a bare URL; id derives from the name.
-  const nodes: { id: string; name: string; url: string; snap: Snapshot | null; err: string | null; ok: boolean; lastFetch: number }[] = [];
-  const seenIds = new Set<string>();
-  for (let i = 0; i < cfg.nodeUrls.length; i++) {
-    const entry = cfg.nodeUrls[i];
-    const m = entry.match(/^(.*?)\s*=\s*(https?:\/\/\S+)$/);
-    let name: string, url: string;
-    if (m) { name = m[1].trim(); url = m[2].trim(); }
-    else { url = entry.trim(); try { name = new URL(url).hostname; } catch { name = entry.trim(); } }
-    const baseId = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "node-" + i;
-    let id = baseId; let k = 0;
-    while (seenIds.has(id)) { id = baseId + "-" + (++k); }
-    seenIds.add(id);
-    nodes.push({ id, name, url, snap: null, err: null, ok: false, lastFetch: 0 });
-  }
+  type NodeEntry = { id: string; name: string; url: string; snap: Snapshot | null; err: string | null; ok: boolean; lastFetch: number };
+  const nodes: NodeEntry[] = [];
+  const rebuildNodes = (urls: string[]) => {
+    const cache = new Map(nodes.map((n) => [n.id, n]));
+    nodes.length = 0;
+    const seenIds = new Set<string>();
+    for (let i = 0; i < urls.length; i++) {
+      const entry = urls[i];
+      const m = entry.match(/^(.*?)\s*=\s*(https?:\/\/\S+)$/);
+      let name: string, url: string;
+      if (m) { name = m[1].trim(); url = m[2].trim(); }
+      else { url = entry.trim(); try { name = new URL(url).hostname; } catch { name = entry.trim(); } }
+      const baseId = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "node-" + i;
+      let id = baseId; let k = 0;
+      while (seenIds.has(id)) { id = baseId + "-" + (++k); }
+      seenIds.add(id);
+      const prev = cache.get(id);
+      nodes.push(prev && prev.url === url ? prev : { id, name, url, snap: null, err: null, ok: false, lastFetch: 0 });
+    }
+  };
+  rebuildNodes(cfg.nodeUrls);
   const NODE_TTL_MS = 1500;
   const fetchNode = async (n: (typeof nodes)[number]) => {
     const now = Date.now();
@@ -124,8 +125,8 @@ export function startServer(cfg: AtlasConfig = loadConfig()): ServerHandles {
     }
   };
 
-  const intervalMs = Math.round(1000 / cfg.pollHz);
-  const timer = setInterval(poll, intervalMs);
+  let timer = setInterval(poll, Math.round(1000 / cfg.pollHz));
+  const restartTimer = () => { clearInterval(timer); timer = setInterval(poll, Math.round(1000 / cfg.pollHz)); };
   void poll(); // first sample immediately (baseline for deltas)
 
   const server = Bun.serve({
@@ -163,6 +164,36 @@ export function startServer(cfg: AtlasConfig = loadConfig()): ServerHandles {
         const f = await fetchNode(n);
         if (!f.snap) return Response.json({ error: f.err ?? "unreachable" }, { status: 502 });
         return Response.json(computeLayout(f.snap));
+      }
+      if (url.pathname === "/api/settings") {
+        if (req.method === "GET") {
+          return Response.json({
+            port: cfg.port, pollHz: cfg.pollHz, theme: cfg.theme, demo: effectiveDemo(),
+            tokenProbeS: cfg.tokenProbeS, engineUrls: cfg.engineUrls, modelDirs: cfg.modelDirs,
+            gpuDisplayNames: cfg.gpuDisplayNames, nodeUrls: cfg.nodeUrls, bind: cfg.bind, open: cfg.open,
+          });
+        }
+        if (req.method === "POST") {
+          const b = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+          const changes: Record<string, unknown> = {};
+          if (typeof b.theme === "string" && ["claude", "omarchy", "dark", "auto"].includes(b.theme)) {
+            cfg.theme = b.theme as AtlasConfig["theme"]; changes.theme = b.theme;
+          }
+          if (typeof b.demo === "boolean") { demoOverride = b.demo; changes.demo = b.demo; }
+          if (typeof b.tokenProbeS === "number" && b.tokenProbeS >= 0 && b.tokenProbeS <= 3600) {
+            cfg.tokenProbeS = Math.round(b.tokenProbeS); setProbeInterval(cfg.tokenProbeS); changes.token_probe_s = cfg.tokenProbeS;
+          }
+          if (typeof b.pollHz === "number" && b.pollHz >= 2 && b.pollHz <= 10) {
+            cfg.pollHz = Math.round(b.pollHz); restartTimer(); changes.poll_hz = cfg.pollHz;
+          }
+          if (Array.isArray(b.nodeUrls)) {
+            cfg.nodeUrls = (b.nodeUrls as unknown[]).map(String).filter((x) => x.trim().length > 0);
+            rebuildNodes(cfg.nodeUrls); changes.node_urls = cfg.nodeUrls;
+          }
+          if (Object.keys(changes).length) saveConfigChanges(changes);
+          return Response.json({ ok: true, settings: { theme: cfg.theme, demo: effectiveDemo(), tokenProbeS: cfg.tokenProbeS, pollHz: cfg.pollHz, nodeUrls: cfg.nodeUrls } });
+        }
+        return new Response("method not allowed", { status: 405 });
       }
       if (url.pathname === "/api/theme") {
         return Response.json(resolveTheme(cfg));

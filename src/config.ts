@@ -1,5 +1,5 @@
 // Config: ~/.config/inference-atlas/config.toml (TOML, minimal parser).
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
@@ -10,13 +10,11 @@ export interface AtlasConfig {
   open: boolean; // xdg-open the UI on start
   engineUrls: string[];
   modelDirs: string[];
-  theme: "claude" | "omarchy" | "auto";
+  theme: "claude" | "omarchy" | "dark" | "auto";
   /** Seconds between token-rate probe transactions per engine. 0 = off. */
   tokenProbeS: number;
   /** Extra substrings that mark a GPU as display/OS-only. */
   gpuDisplayNames: string[];
-  /** SSH aliases of remote hosts to probe for GPUs (gpuwatch-style remote access). */
-  remoteHosts: string[];
   /** Bind address for the HTTP server (default: loopback only). */
   bind: string;
   /** Remote atlas nodes mirrored as tabs ("name=http://host:port" or bare URL). */
@@ -42,7 +40,6 @@ export const DEFAULT_CONFIG: AtlasConfig = {
   theme: "auto",
   tokenProbeS: 10,
   gpuDisplayNames: [],
-  remoteHosts: [],
   bind: "127.0.0.1",
   nodeUrls: [],
 };
@@ -128,11 +125,33 @@ export function loadConfig(): AtlasConfig {
     if (Array.isArray(t.model_dirs)) cfg.modelDirs = (t.model_dirs as string[]).map(expandTilde);
     if (typeof t.token_probe_s === "number") cfg.tokenProbeS = Math.min(3600, Math.max(0, t.token_probe_s));
     if (Array.isArray(t.gpu_display_names)) cfg.gpuDisplayNames = (t.gpu_display_names as string[]).map(String);
-    if (Array.isArray(t.remote_hosts)) cfg.remoteHosts = (t.remote_hosts as string[]).map(String);
     if (typeof t.bind === "string" && t.bind.length > 0) cfg.bind = t.bind;
     if (Array.isArray(t.node_urls)) cfg.nodeUrls = (t.node_urls as string[]).map(String);
   } catch {
     // fall back to defaults on parse errors
   }
   return cfg;
+}
+/**
+ * Persist changed settings back to config.toml, preserving comments and
+ * untouched lines: each key is replaced in place, or appended when absent.
+ * Keys use TOML spelling (token_probe_s, node_urls, ...).
+ */
+export function saveConfigChanges(changes: Record<string, unknown>): void {
+  const p = configPath();
+  let text = "";
+  try { if (existsSync(p)) text = readFileSync(p, "utf8"); } catch { /* unreadable: start fresh */ }
+  const fmt = (v: unknown): string =>
+    typeof v === "string" ? JSON.stringify(v)
+      : Array.isArray(v) ? "[" + v.map((x) => JSON.stringify(String(x))).join(", ") + "]"
+      : typeof v === "number" || typeof v === "boolean" ? String(v)
+      : JSON.stringify(v);
+  for (const [k, v] of Object.entries(changes)) {
+    if (!/^[a-z_]+$/.test(k)) continue;
+    const line = `${k} = ${fmt(v)}`;
+    const re = new RegExp(`^${k}\\s*=.*$`, "m");
+    if (re.test(text)) text = text.replace(re, line);
+    else text = (text.length === 0 || text.endsWith("\n") ? text : text + "\n") + line + "\n";
+  }
+  try { writeFileSync(p, text, { mode: 0o600 }); } catch { /* best effort */ }
 }
