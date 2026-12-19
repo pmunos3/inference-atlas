@@ -1,4 +1,7 @@
 // Inference engine detection: Ollama, llama.cpp server, vLLM, LM Studio.
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type { EngineInfo, EngineModelInfo } from "../types";
 
 const TIMEOUT_MS = 1500;
@@ -59,6 +62,51 @@ let probeIntervalS = 0;
 const releasedUrls = new Set<string>();
 const lastKnown = new Map<string, EngineInfo>();
 
+// ---- engine kind cache ------------------------------------------------------
+// Released engines receive ZERO probes, so the in-memory lastKnown map alone
+// would leave them invisible in the inference view after a restart. Persist
+// url→kind so a released engine keeps its identity (and its card) across restarts.
+const kindCache = new Map<string, EngineInfo["kind"]>();
+let kindCacheLoaded = false;
+function kindCachePath(): string {
+  if (process.env.INFERENCE_ATLAS_KIND_CACHE) return process.env.INFERENCE_ATLAS_KIND_CACHE;
+  // keep test runs out of the real config dir (bun test sets NODE_ENV=test)
+  if (process.env.NODE_ENV === "test") return join(tmpdir(), "inference-atlas-test-cache.json");
+  return join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "inference-atlas", "engines-cache.json");
+}
+function ensureKindCacheLoaded(): void {
+  if (kindCacheLoaded) return;
+  kindCacheLoaded = true;
+  try {
+    const raw = JSON.parse(readFileSync(kindCachePath(), "utf8")) as Record<string, unknown>;
+    for (const [u, k] of Object.entries(raw)) {
+      if (typeof k === "string") kindCache.set(u, k as EngineInfo["kind"]);
+    }
+  } catch {
+    // absent or corrupt: start empty
+  }
+}
+function rememberKind(url: string, kind: EngineInfo["kind"]): void {
+  ensureKindCacheLoaded();
+  if (kindCache.get(url) === kind) return;
+  kindCache.set(url, kind);
+  try {
+    const p = kindCachePath();
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, JSON.stringify(Object.fromEntries(kindCache), null, 2));
+  } catch {
+    // best effort: monitoring must never die on cache I/O
+  }
+}
+export function releasedStubFor(clean: string): EngineInfo | null {
+  ensureKindCacheLoaded();
+  const last = lastKnown.get(clean);
+  if (last) return { ...last, online: false, models: [], tokensSec: null, phase: "released", error: null };
+  const kind = kindCache.get(clean);
+  if (kind) return { kind, url: clean, online: false, models: [], tokensSec: null, phase: "released", error: null };
+  return null;
+}
+
 const stripUrl = (u: string): string => u.replace(/\/+$/, "");
 
 export function seedReleased(urls: string[]): void {
@@ -66,8 +114,21 @@ export function seedReleased(urls: string[]): void {
   for (const u of urls) releasedUrls.add(stripUrl(u));
 }
 export function setEngineReleased(url: string, released: boolean): void {
-  if (released) releasedUrls.add(stripUrl(url));
-  else releasedUrls.delete(stripUrl(url));
+  const clean = stripUrl(url);
+  if (released) {
+    releasedUrls.add(clean);
+    const last = lastKnown.get(clean);
+    if (last) rememberKind(clean, last.kind); // persist identity for restarts
+  } else {
+    releasedUrls.delete(clean);
+  }
+}
+export function __resetEngineState(): void {
+  // test hook: simulate a process restart (memory cleared, cache reloaded lazily)
+  releasedUrls.clear();
+  lastKnown.clear();
+  kindCache.clear();
+  kindCacheLoaded = false;
 }
 export function isEngineReleased(url: string): boolean {
   return releasedUrls.has(stripUrl(url));
@@ -300,26 +361,26 @@ export async function unloadEngine(e: EngineInfo): Promise<UnloadResult> {
 }
 
 export async function detectEngines(urls: string[]): Promise<EngineInfo[]> {
+  ensureKindCacheLoaded();
   const results: EngineInfo[] = [];
   await Promise.all(
     urls.map(async (base) => {
       const clean = base.replace(/\/+$/, "");
       if (releasedUrls.has(clean)) {
-        // Released: zero traffic — emit the cached shape (or nothing at all)
-        // so monitoring cannot reset the host idle-release timers.
-        const last = lastKnown.get(clean);
-        if (last) {
-          results.push({ ...last, online: false, models: [], tokensSec: null, phase: "released", error: null });
-        }
+        // Released: zero traffic — emit the cached shape (memory first, then
+        // the persisted kind cache) so monitoring cannot reset the host
+        // idle-release timers and the card survives restarts.
+        const stub = releasedStubFor(clean);
+        if (stub) results.push(stub);
         return;
       }
       // order matters: ollama first, then llama.cpp, then openai-compatible
       const ollama = await probeOllama(clean);
-      if (ollama) { lastKnown.set(clean, ollama); return void results.push(ollama); }
+      if (ollama) { lastKnown.set(clean, ollama); rememberKind(clean, ollama.kind); return void results.push(ollama); }
       const llama = await probeLlamaCpp(clean);
-      if (llama) { lastKnown.set(clean, llama); return void results.push(llama); }
+      if (llama) { lastKnown.set(clean, llama); rememberKind(clean, llama.kind); return void results.push(llama); }
       const openai = await probeVllm(clean);
-      if (openai) { lastKnown.set(clean, openai); return void results.push(openai); }
+      if (openai) { lastKnown.set(clean, openai); rememberKind(clean, openai.kind); return void results.push(openai); }
     }),
   );
   for (const e of results) {

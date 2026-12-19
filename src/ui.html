@@ -122,6 +122,7 @@
     <select id="set-theme"><option value="claude">claude</option><option value="omarchy">omarchy</option><option value="dark">dark</option><option value="auto">auto</option></select></div>
   <div class="set-row"><label for="set-demo">demo mode</label><input type="checkbox" id="set-demo" style="flex:0 0 auto;width:16px"></div>
   <div class="set-row"><label for="set-probe">token probe (s, 0=off)</label><input type="number" id="set-probe" min="0" max="3600" step="1"></div>
+  <div style="font-size:11px;color:var(--muted);margin-top:4px">interval feeds tok/s badges for monitored engines — 0 = off for all; use release/wake (R) for per-engine VRAM control</div>
   <div class="set-row"><label for="set-poll">poll rate (Hz)</label><input type="number" id="set-poll" min="2" max="10" step="1"></div>
   <div class="set-row" style="align-items:flex-start"><label>node connections</label>
     <div style="flex:1"><div id="set-conns"></div>
@@ -528,7 +529,7 @@ function drawInferencePanel() {
       bg.addEventListener("click", () => engineAction(act, b.e.url));
       tip(bg, b.rel ? "Resume monitoring — engine will be probed again (may cold-reload)" : "Unload models from VRAM and pause monitoring so host idle-release can fire");
     }
-    if (b.rel) stat(g, 40, y + 44, layout.width - 80, "released — zero monitoring traffic; host idle-release will free VRAM");
+    if (b.rel) stat(g, 40, y + 44, layout.width - 80, "released — zero atlas traffic; VRAM frees once no client keeps it busy");
     b.ms.forEach((m, i) => stat(g, 40, y + 44 + (b.rel ? rowH : 0) + i * rowH, layout.width - 80,
       `${m.name} · ${fmtGB(m.sizeBytes)} · quant ${m.quant ?? "—"} · ctx ${m.ctxLen ?? "—"} · vram ${fmtGB(m.vramBytes)} · gpu/cpu ${m.layersGpu ?? "?"}/${m.layersCpu ?? "?"}`));
     if (b.more > 0) stat(g, 40, y + 44 + (b.rel ? rowH : 0) + b.ms.length * rowH, layout.width - 80, `+${b.more} more model(s)`);

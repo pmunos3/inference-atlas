@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  __resetEngineState,
   detectEngines,
   releasedList,
+  releasedStubFor,
   seedReleased,
   setEngineReleased,
   unloadEngine,
@@ -132,5 +134,60 @@ describe("engine release", () => {
     expect(releasedList().sort()).toEqual(["http://x:1", "http://y:2"]);
     seedReleased([]);
     expect(releasedList()).toEqual([]);
+  });
+});
+
+describe("released-engine identity survives restarts", () => {
+  const useCacheFile = (file: string) => {
+    const prev = process.env.INFERENCE_ATLAS_KIND_CACHE;
+    process.env.INFERENCE_ATLAS_KIND_CACHE = file;
+    __resetEngineState();
+    return () => {
+      if (prev === undefined) delete process.env.INFERENCE_ATLAS_KIND_CACHE;
+      else process.env.INFERENCE_ATLAS_KIND_CACHE = prev;
+    };
+  };
+
+  test("probe persists kind; cold restart + release still renders the engine", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "atlas-kind-"));
+    const cacheFile = join(dir, "engines-cache.json");
+    const restore = useCacheFile(cacheFile);
+    const m = mockServer((_req, u) => (u.pathname === "/api/ps" ? json({ models: [] }) : json({}, 404)));
+    try {
+      const first = await detectEngines([m.url]);
+      expect(first.length).toBe(1);
+      expect(first[0].online).toBe(true);
+      expect(existsSync(cacheFile)).toBe(true);
+      const written = JSON.parse(readFileSync(cacheFile, "utf8")) as Record<string, string>;
+      expect(written[m.url]).toBe("ollama");
+
+      __resetEngineState(); // simulate restart: memory cleared, config restored
+      seedReleased([m.url]);
+      const second = await detectEngines([m.url]);
+      expect(second.length).toBe(1); // engine must NOT vanish after restart
+      expect(second[0].phase).toBe("released");
+      expect(second[0].kind).toBe("ollama");
+      expect(second[0].online).toBe(false);
+      expect(second[0].models).toEqual([]);
+      expect(second[0].tokensSec).toBeNull();
+    } finally {
+      __resetEngineState();
+      m.srv.stop(true);
+      restore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("releasedStubFor is null when neither memory nor cache knows the engine", () => {
+    const dir = mkdtempSync(join(tmpdir(), "atlas-kind-"));
+    const restore = useCacheFile(join(dir, "missing.json"));
+    try {
+      seedReleased(["http://ghost:1"]);
+      expect(releasedStubFor("http://ghost:1")).toBeNull();
+      seedReleased([]);
+    } finally {
+      restore();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

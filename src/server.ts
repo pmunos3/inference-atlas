@@ -225,14 +225,18 @@ export function startServer(cfg: AtlasConfig = loadConfig()): ServerHandles {
         return Response.json({ demo: effectiveDemo() });
       }
       if (url.pathname === "/") {
-        return new Response(UI_HTML, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+        return new Response(UI_HTML, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
       }
       return new Response("not found", { status: 404 });
     },
   });
 
+  // Reflect the REAL bind: 127.0.0.1 is refused when cfg.bind names a
+  // specific interface (e.g. a tailnet IP) — the startup log and xdg-open
+  // both consume this url.
+  const shownHost = cfg.bind === "0.0.0.0" || cfg.bind === "::" ? "127.0.0.1" : cfg.bind;
   return {
-    url: `http://127.0.0.1:${server.port}`,
+    url: "http://" + shownHost + ":" + server.port,
     stop: () => {
       clearInterval(timer);
       server.stop();

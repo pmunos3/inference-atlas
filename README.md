@@ -66,7 +66,8 @@ mode recolors everything from your live `colors.toml` (gpuwatch-style).
   llama.cpp/vLLM use a native `/release` when the build has one, otherwise
   idle-pause. Released state persists in `config.toml` (`released_urls`) and is
   recoverable from the settings panel across restarts. Release/wake buttons act
-  on the local node's engines; mirrored node tabs show state read-only.
+  on the local node's engines; mirrored node tabs show state read-only. Full procedure: see
+  [VRAM release & wake](#vram-release--wake--procedure).
 - **Degrades gracefully:** missing `dmidecode`, no NVIDIA, no engine, no `lsblk`
   all render placeholders instead of crashing.
 
@@ -128,6 +129,84 @@ mkdir -p ~/.config/systemd/user
 cp share/inference-atlas.service ~/.config/systemd/user/
 systemctl --user enable --now inference-atlas.service
 ```
+
+## VRAM release & wake — procedure
+
+Monitoring polls are keep-alives: every `/props`, `/health`, `/api/ps` request
+— and the tok/s probe's full inference transaction — resets an engine's idle
+timer. Engines behind an on-demand unload chain (e.g. a systemd socket proxy
+running `systemd-socket-proxyd --exit-idle-time=30min`) therefore never sleep
+while Atlas watches them. Release/wake is the per-engine override: it stops
+*all* Atlas traffic for one engine and lets the host's own idle mechanism
+reclaim VRAM.
+
+**Recommended setup:** leave `token_probe_s = 10` (the default — it powers the
+tok/s badges) and manage VRAM with release/wake, not the probe interval.
+`token_probe_s = 0` disables probing for *every* engine (telemetry off
+everywhere) and only makes sense as a blunt instrument. A released engine gets
+zero Atlas traffic at any probe setting.
+
+### Release — free VRAM
+
+1. Open the inference view (`2`) on the **local** node tab (mirrored node tabs
+   are read-only — no buttons there).
+2. Click an engine card's **release** button, or press `R`: it releases the
+   first online engine, or wakes the first released engine if one exists
+   (toggle behaviour).
+3. What happens per engine type:
+   - **Ollama** — Atlas POSTs `keep_alive=0` for each loaded model; the model
+     unloads immediately (verify: `curl -s http://127.0.0.1:11434/api/ps`
+     returns an empty model list).
+   - **llama.cpp / vLLM** — Atlas tries a native `/release` when the build has
+     one; current llama.cpp builds don't, so the result is `idle-pause`:
+     Atlas goes quiet and VRAM stays until the *host's* idle timer fires.
+4. The card flips to an amber **released** state and the URL is recorded in
+   `released_urls` in `config.toml` — the state survives restarts, and the
+   settings panel lists released engines with wake buttons. Released engines
+   also persist their identity (kind + URL) in `engines-cache.json`, so the
+   released card keeps rendering after a restart even though it receives
+   zero probes.
+
+### Verify VRAM actually frees
+
+The released state only proves *Atlas* went quiet. Anything else talking to
+the engine — another chat session, an agent whose model runs on it, a
+script — restarts the idle window on every request. Check independently:
+
+```sh
+nvidia-smi --query-gpu=index,memory.used --format=csv,noheader   # VRAM dropping?
+journalctl --user -u <engine-unit> -f                            # requests still arriving?
+```
+
+If requests keep arriving from a client you didn't expect, that client — not
+Atlas — is what's holding the model. To free VRAM **now** instead of waiting
+for the timer, stop the on-demand chain directly; a socket-activated proxy
+restarts everything on the next request (cold model load ~60–90 s):
+
+```sh
+systemctl --user stop llama-server-qwen4-35b-proxy.service   # example unit name
+```
+
+### Wake — resume monitoring
+
+Click **wake** on the released card, press `R` again (wakes the first released
+engine), or use the settings panel's released list. Probing resumes; expect a
+cold reload if the host unloaded the model in the meantime.
+
+### Troubleshooting
+
+- **No release/wake buttons:** they render only in the inference view of the
+  local node. A window opened before an upgrade can also show stale HTML —
+  hard-refresh (Ctrl+Shift+R); the server sends `Cache-Control: no-store` so
+  this stops recurring.
+- **UI unreachable on localhost:** `bind` may be set to a tailnet IP — open
+  the UI at that address, not `127.0.0.1`. The service's startup log prints
+  the exact URL — `journalctl --user -u inference-atlas | grep serving` —
+  — use that same address for desktop app windows (`--app=<url>`).
+- **VRAM not freeing after release:** another client is still using the model
+  (see above); the idle window restarts on every request from any client.
+- **Released state after a restart:** persisted via `released_urls` in
+  `config.toml`; if it's gone, the file was edited or replaced.
 
 ## AUR packaging
 
