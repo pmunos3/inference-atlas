@@ -4,7 +4,7 @@ import { collectCpu } from "./collectors/cpu";
 import { collectMem } from "./collectors/memory";
 import { collectGpus } from "./collectors/gpu";
 import { collectDisks } from "./collectors/storage";
-import { detectEngines, setProbeInterval } from "./collectors/engines";
+import { detectEngines, releasedList, seedReleased, setEngineReleased, setProbeInterval, unloadEngine } from "./collectors/engines";
 import { demoSnapshot } from "./demo";
 import { computeLayout } from "./layout";
 import { loadOmarchyTheme, omarchyPalette } from "./theme";
@@ -67,6 +67,7 @@ export function startServer(cfg: AtlasConfig = loadConfig()): ServerHandles {
   let polling = false;
   let demoOverride: boolean | null = null; // null = follow config
 
+  seedReleased(cfg.releasedUrls); // restore pause-monitoring state across restarts
   setProbeInterval(cfg.tokenProbeS);
 
   const effectiveDemo = () => demoOverride ?? cfg.demo;
@@ -170,7 +171,7 @@ export function startServer(cfg: AtlasConfig = loadConfig()): ServerHandles {
           return Response.json({
             port: cfg.port, pollHz: cfg.pollHz, theme: cfg.theme, demo: effectiveDemo(),
             tokenProbeS: cfg.tokenProbeS, engineUrls: cfg.engineUrls, modelDirs: cfg.modelDirs,
-            gpuDisplayNames: cfg.gpuDisplayNames, nodeUrls: cfg.nodeUrls, bind: cfg.bind, open: cfg.open,
+            gpuDisplayNames: cfg.gpuDisplayNames, nodeUrls: cfg.nodeUrls, releasedUrls: releasedList(), bind: cfg.bind, open: cfg.open,
           });
         }
         if (req.method === "POST") {
@@ -194,6 +195,25 @@ export function startServer(cfg: AtlasConfig = loadConfig()): ServerHandles {
           return Response.json({ ok: true, settings: { theme: cfg.theme, demo: effectiveDemo(), tokenProbeS: cfg.tokenProbeS, pollHz: cfg.pollHz, nodeUrls: cfg.nodeUrls } });
         }
         return new Response("method not allowed", { status: 405 });
+      }
+      if (url.pathname === "/api/release" && req.method === "POST") {
+        const b = (await req.json().catch(() => ({}))) as { url?: string };
+        const target = String(b.url ?? "").replace(/\/+$/, "");
+        if (!target) return Response.json({ ok: false, error: "url required" }, { status: 400 });
+        const eng = (latest?.engines ?? []).find((e) => e.url.replace(/\/+$/, "") === target);
+        if (!eng) return Response.json({ ok: false, error: "engine not in snapshot" }, { status: 404 });
+        const res = await unloadEngine(eng);
+        setEngineReleased(eng.url, true);
+        saveConfigChanges({ released_urls: releasedList() });
+        return Response.json({ ok: res.ok, via: res.via, detail: res.detail, url: eng.url });
+      }
+      if (url.pathname === "/api/wake" && req.method === "POST") {
+        const b = (await req.json().catch(() => ({}))) as { url?: string };
+        const target = String(b.url ?? "").replace(/\/+$/, "");
+        if (!target) return Response.json({ ok: false, error: "url required" }, { status: 400 });
+        setEngineReleased(target, false);
+        saveConfigChanges({ released_urls: releasedList() });
+        return Response.json({ ok: true, url: target });
       }
       if (url.pathname === "/api/theme") {
         return Response.json(resolveTheme(cfg));

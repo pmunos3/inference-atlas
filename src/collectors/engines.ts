@@ -50,6 +50,32 @@ interface ProbeState {
 const probeState = new Map<string, ProbeState>();
 let probeIntervalS = 0;
 
+// ---- release state (VRAM release / idle-unload support) -------------------
+// A released engine gets ZERO monitoring traffic: detectEngines skips it and
+// probeEngine refuses it, so host-side idle mechanisms (systemd
+// socket-proxyd --exit-idle-time, manual unit stops, ollama keep_alive
+// expiry) can actually fire instead of being reset by our polls. Seeded from
+// config (released_urls); the server persists changes via saveConfigChanges.
+const releasedUrls = new Set<string>();
+const lastKnown = new Map<string, EngineInfo>();
+
+const stripUrl = (u: string): string => u.replace(/\/+$/, "");
+
+export function seedReleased(urls: string[]): void {
+  releasedUrls.clear();
+  for (const u of urls) releasedUrls.add(stripUrl(u));
+}
+export function setEngineReleased(url: string, released: boolean): void {
+  if (released) releasedUrls.add(stripUrl(url));
+  else releasedUrls.delete(stripUrl(url));
+}
+export function isEngineReleased(url: string): boolean {
+  return releasedUrls.has(stripUrl(url));
+}
+export function releasedList(): string[] {
+  return [...releasedUrls];
+}
+
 export function setProbeInterval(sec: number): void {
   probeIntervalS = sec;
 }
@@ -110,6 +136,7 @@ export function probeEngine(e: EngineInfo): void {
   if (probeIntervalS <= 0) return;
   if (!e.online || e.models.length === 0) return;
   if (e.url.startsWith("demo://")) return;
+  if (releasedUrls.has(e.url.replace(/\/+$/, ""))) return; // released — no inference traffic
   let st = probeState.get(e.url);
   if (!st) {
     st = { tokensSec: null, ts: 0, inFlight: false, nextDue: 0 };
@@ -220,21 +247,83 @@ async function probeVllm(base: string): Promise<EngineInfo | null> {
   return { kind: kind as EngineInfo["kind"], url: base, online: true, models: out, tokensSec, phase: out.length > 0 ? "loaded" : "idle", error: null };
 }
 
+export interface UnloadResult { ok: boolean; via: string; detail: string }
+
+/**
+ * Ask an engine to release its models from VRAM.
+ *  - ollama: POST /api/generate {model, keep_alive: 0} per loaded model —
+ *    the documented immediate-unload path.
+ *  - openai-compatible (llama.cpp, vLLM): POST /release where the build
+ *    supports it; otherwise "idle-pause" — the caller stops ALL monitoring
+ *    traffic so the host's own idle-release can fire.
+ * Demo engines are no-ops (ok:false).
+ */
+export async function unloadEngine(e: EngineInfo): Promise<UnloadResult> {
+  const base = stripUrl(e.url);
+  if (base.startsWith("demo://")) return { ok: false, via: "none", detail: "demo engine" };
+  if (e.kind === "ollama") {
+    let loaded: string[] = [];
+    try {
+      const r = await fetch(base + "/api/ps", { signal: AbortSignal.timeout(5_000) });
+      if (r.ok) {
+        const ps = (await r.json()) as { models?: { name?: string }[] };
+        loaded = Array.isArray(ps.models)
+          ? ps.models.map((m) => String(m.name ?? "")).filter(Boolean)
+          : [];
+      }
+    } catch { /* unreachable — treat as nothing loaded */ }
+    if (loaded.length === 0) return { ok: true, via: "idle-pause", detail: "no models resident" };
+    for (const name of loaded) {
+      try {
+        await fetch(base + "/api/generate", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ model: name, keep_alive: 0 }),
+          signal: AbortSignal.timeout(30_000),
+        });
+      } catch { /* keep going with the rest */ }
+    }
+    return { ok: true, via: "keep_alive=0", detail: `unloaded ${loaded.length} model(s)` };
+  }
+  try {
+    const r = await fetch(base + "/release", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (r.ok) return { ok: true, via: "native /release", detail: `HTTP ${r.status}` };
+    return { ok: true, via: "idle-pause", detail: `no native release (HTTP ${r.status}) — monitoring paused so host idle-release can fire` };
+  } catch {
+    return { ok: true, via: "idle-pause", detail: "engine unreachable — monitoring paused" };
+  }
+}
+
 export async function detectEngines(urls: string[]): Promise<EngineInfo[]> {
   const results: EngineInfo[] = [];
   await Promise.all(
     urls.map(async (base) => {
       const clean = base.replace(/\/+$/, "");
+      if (releasedUrls.has(clean)) {
+        // Released: zero traffic — emit the cached shape (or nothing at all)
+        // so monitoring cannot reset the host idle-release timers.
+        const last = lastKnown.get(clean);
+        if (last) {
+          results.push({ ...last, online: false, models: [], tokensSec: null, phase: "released", error: null });
+        }
+        return;
+      }
       // order matters: ollama first, then llama.cpp, then openai-compatible
       const ollama = await probeOllama(clean);
-      if (ollama) return void results.push(ollama);
+      if (ollama) { lastKnown.set(clean, ollama); return void results.push(ollama); }
       const llama = await probeLlamaCpp(clean);
-      if (llama) return void results.push(llama);
+      if (llama) { lastKnown.set(clean, llama); return void results.push(llama); }
       const openai = await probeVllm(clean);
-      if (openai) return void results.push(openai);
+      if (openai) { lastKnown.set(clean, openai); return void results.push(openai); }
     }),
   );
   for (const e of results) {
+    if (e.phase === "released") continue; // no metrics refill, no inference probe
     // prefer native metrics; fall back to our own probe measurement
     if (e.tokensSec === null) e.tokensSec = probedTokensSec(e.url);
     probeEngine(e); // fire-and-forget; updates tokensSec for later polls

@@ -19,6 +19,8 @@ export interface AtlasConfig {
   bind: string;
   /** Remote atlas nodes mirrored as tabs ("name=http://host:port" or bare URL). */
   nodeUrls: string[];
+  /** Engine URLs whose monitoring is paused (released from VRAM; no keep-alive polls). */
+  releasedUrls: string[];
 }
 
 export const DEFAULT_CONFIG: AtlasConfig = {
@@ -42,6 +44,7 @@ export const DEFAULT_CONFIG: AtlasConfig = {
   gpuDisplayNames: [],
   bind: "127.0.0.1",
   nodeUrls: [],
+  releasedUrls: [],
 };
 
 export function configPath(): string {
@@ -127,6 +130,7 @@ export function loadConfig(): AtlasConfig {
     if (Array.isArray(t.gpu_display_names)) cfg.gpuDisplayNames = (t.gpu_display_names as string[]).map(String);
     if (typeof t.bind === "string" && t.bind.length > 0) cfg.bind = t.bind;
     if (Array.isArray(t.node_urls)) cfg.nodeUrls = (t.node_urls as string[]).map(String);
+    if (Array.isArray(t.released_urls)) cfg.releasedUrls = (t.released_urls as string[]).map(String);
   } catch {
     // fall back to defaults on parse errors
   }

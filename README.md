@@ -55,8 +55,18 @@ mode recolors everything from your live `colors.toml` (gpuwatch-style).
   settings panel: theme, demo mode, token-probe interval, poll rate, and node
   connections — saved straight back to `config.toml` via `/api/settings`
   (comments and untouched lines preserved). Hotkeys: `S`/`,` settings ·
-  `T` theme · `D` demo · `1`/`2` views · `[`/`]` cycle nodes · `E` export ·
-  `Esc` close.
+  `T` theme · `D` demo · `R` release/wake · `1`/`2` views · `[`/`]` cycle
+  nodes · `E` export · `Esc` close.
+- **VRAM release / wake:** monitoring polls are keep-alives — they reset the
+  engine's idle timer, so on-demand unloading (e.g. a systemd socket proxy with
+  `--exit-idle-time`) never fires. Press `R` (or an engine card's **release**
+  button) to unload models and pause *all* monitoring traffic for that engine,
+  letting the host's own idle-release reclaim VRAM; **wake** (or `R` again)
+  resumes probing. Ollama engines unload immediately (`keep_alive=0`);
+  llama.cpp/vLLM use a native `/release` when the build has one, otherwise
+  idle-pause. Released state persists in `config.toml` (`released_urls`) and is
+  recoverable from the settings panel across restarts. Release/wake buttons act
+  on the local node's engines; mirrored node tabs show state read-only.
 - **Degrades gracefully:** missing `dmidecode`, no NVIDIA, no engine, no `lsblk`
   all render placeholders instead of crashing.
 
@@ -92,6 +102,7 @@ theme = "auto"                   # auto | claude | omarchy | dark
 token_probe_s = 10               # seconds between tok/s probe transactions; 0 = off
 gpu_display_names = []            # extra substrings marking a GPU as display/OS-only
 node_urls = []                    # other atlas instances to mirror as node tabs: "name=http://host:port"
+released_urls = []                 # engines paused from monitoring (release button); see VRAM release above
 bind = "127.0.0.1"               # set to "0.0.0.0" or a tailnet IP to expose the UI
 open = true
 ```
