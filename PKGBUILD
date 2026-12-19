@@ -1,7 +1,7 @@
 # Maintainer: omega23gamma <omega23gamma@users.noreply.github.com>
 _pkgname=inference-atlas
 pkgname=${_pkgname}
-pkgver=0.5.0
+pkgver=0.5.1
 pkgrel=1
 pkgdesc="Live hardware + LLM inference visualization for Omarchy (Claude design language)"
 arch=('x86_64')
@@ -13,7 +13,7 @@ optdepends=('nvidia-utils: NVIDIA GPU telemetry via nvidia-smi'
 makedepends=('git')
 options=('!debug')
 source=("${url}/archive/refs/tags/v${pkgver}.tar.gz")
-sha256sums=('59413098859bca77578af0ba4a666718ff4223e57cbb48ea775983f8e17a9015')
+sha256sums=('0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5')
 
 build() {
   cd "${srcdir}/${_pkgname}-${pkgver}"
