@@ -46,7 +46,8 @@ engine here are UI-agnostic and would port as-is (TS → Rust or stay as a sidec
 src/
   index.ts        entry: args, server start, xdg-open, signals
   config.ts       ~/.config/inference-atlas/config.toml (tiny TOML-subset parser)
-  server.ts       Bun.serve: /, /api/snapshot, /api/layout, /api/theme, /api/demo
+  server.ts       Bun.serve: /, /api/snapshot, /api/layout, /api/theme, /api/demo,
+                  /api/settings, /api/nodes (+ ?node= mirror proxy)
   ui.html         self-contained UI (Claude design language, SVG scene, animation)
   layout.ts       pure geometry: cards + bus traces from a snapshot (unit-tested)
   demo.ts         simulation mode (spec's placeholder RTX 4090 / Ryzen 9 7950X)
@@ -57,7 +58,8 @@ src/
     gpu.ts        nvidia-smi CSV; AMD sysfs fallback; Intel → graceful empty
     storage.ts    lsblk JSON (mountpoints inherited from partitions), /sys/block stat
                   deltas → MB/s, nvme hwmon temps, model-file disk tagging
-    engines.ts    Ollama /api/ps, llama.cpp /props+/metrics, vLLM /v1/models, LM Studio
+    engines.ts    Ollama /api/ps, llama.cpp /props, vLLM /v1/models, LM Studio;
+                  tok/s probe prefers server-reported timings.predicted_per_second
 ```
 
 ## Data flow
@@ -77,7 +79,7 @@ counters in module state. The server caches the latest snapshot; the UI polls
 | lsblk missing         | disks[] empty; placeholder disk card      |
 | sensors/hwmon absent  | temp fields render as "—"                 |
 
-## Verified on target (omarchy-b550, 2026-12-17)
+## Verified on target (home-lab AMD box, 2026-12-17)
 
 - Ryzen 5 5600 (6c/12t), 64 GB, 4× NVIDIA (RTX 3060 ×2, RTX 3060 LHR, Quadro T400 Mobile),
   2× 1 TB NVMe + 1 TB SATA — all rendered from live collectors.
@@ -85,4 +87,4 @@ counters in module state. The server caches the latest snapshot; the UI polls
   `engine_urls`, not hardcoded localhost) detected; llama.cpp reports the real
   33.1 GB `Qwen4-35B-A3B-abliterated-Mix-33G.gguf` (Q4_K), and `nvme1n1`
   (`/mnt/data`) is tagged `holdsModel` by scanning `model_dirs`.
-- `bun test`: 15 tests / 77 assertions green; binary builds and serves.
+- `bun test`: 26 tests green; binary builds and serves.
