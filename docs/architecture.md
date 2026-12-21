@@ -47,7 +47,8 @@ src/
   index.ts        entry: args, server start, xdg-open, signals
   config.ts       ~/.config/inference-atlas/config.toml (tiny TOML-subset parser)
   server.ts       Bun.serve: /, /api/snapshot, /api/layout, /api/theme, /api/demo,
-                  /api/settings, /api/nodes (+ ?node= mirror proxy)
+                  /api/settings, /api/nodes (+ ?node= mirror proxy), /api/release,
+                  /api/wake (both forward to the owning node when targeted)
   ui.html         self-contained UI (Claude design language, SVG scene, animation)
   layout.ts       pure geometry: cards + bus traces from a snapshot (unit-tested)
   demo.ts         simulation mode (spec's placeholder RTX 4090 / Ryzen 9 7950X)

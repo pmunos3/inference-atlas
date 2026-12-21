@@ -44,6 +44,8 @@
   .eng-btn { fill: none; stroke: var(--border); stroke-width: 1; cursor: pointer; }
   .eng-btn:hover { stroke: var(--accent); }
   .eng-btn-t { font-family: var(--mono); font-size: 11px; fill: var(--muted); pointer-events: none; }
+  .field-pill { font-family: var(--mono); font-size: 10px; fill: var(--text); }
+  .pill-lab { fill: var(--muted); }
   .trace { fill: none; stroke-width: 2.25; stroke-dasharray: 7 5; }
   .trace.idle { stroke-dasharray: none; opacity: 0.35; }
   .trace-label { font-size: 10.5px; fill: var(--text); font-family: var(--mono); opacity: 0.9; }
@@ -265,19 +267,25 @@ function drawTraces() {
       fill: "var(--card)", stroke: "var(--border)", "stroke-width": 1 }, g);
     el("text", { x: mid.x, y: mid.y + 4, "text-anchor": "middle", class: "trace-label" }, g).textContent = t.label;
     if (t.active) {
+      // buses are full-duplex: particles flow BOTH ways along the path (half
+      // forward, half reverse) so no trace reads as one-directional.
       const n = Math.max(2, Math.round(t.speed * 6));
+      const nF = Math.ceil(n / 2);
       for (let i = 0; i < n; i++) {
+        const fwd = i < nF;
+        const cnt = fwd ? nF : n - nF;
+        const idx = fwd ? i : i - nF;
         const dot = el("circle", { r: 3.25, fill: col, opacity: 0.95 }, g);
-        particles.push({ node: dot, path: p, len: p.getTotalLength(), t: i / n, speed: 0.15 + t.speed * 0.5 });
+        particles.push({ node: dot, path: p, len: p.getTotalLength(), t: cnt > 0 ? (idx + 0.5) / cnt : 0, dir: fwd ? 1 : -1, speed: 0.15 + t.speed * 0.5 });
       }
     }
-    tip(p, `${t.label}\n${t.from} → ${t.to}\nstate: ${t.active ? "active" : "idle"}`);
+    tip(p, `${t.label}\n${t.from} ⇄ ${t.to}\nstate: ${t.active ? "active" : "idle"}`);
   }
 }
 
 function animateParticles() {
   for (const pt of particles) {
-    pt.t = (pt.t + pt.speed * 0.016) % 1;
+    pt.t = ((pt.t + pt.speed * 0.016 * (pt.dir || 1)) % 1 + 1) % 1;
     const pos = pt.path.getPointAtLength(pt.t * pt.len);
     pt.node.setAttribute("cx", pos.x);
     pt.node.setAttribute("cy", pos.y);
@@ -292,7 +300,9 @@ function bar(x, y, w, h, segments) {
   let cx = x;
   for (const s of segments) {
     if (s.frac <= 0) continue;
-    const sw = w * Math.min(1, s.frac);
+    const room = w - (cx - x); // tighten: never draw past the track
+    if (room <= 0) break;
+    const sw = Math.min(w * Math.min(1, s.frac), room);
     const r = el("rect", { x: cx, y, width: Math.max(0, sw), height: h, rx: 2, fill: s.color }, g);
     if (s.striped) r.setAttribute("fill", `url(#stripe)`);
     tip(r, s.tip || `${s.label}: ${(s.frac * 100).toFixed(1)}%`);
@@ -386,21 +396,21 @@ function drawCard(c) {
         const tw = Math.min(46, Math.floor((innerW - 12) / m.dimms.length));
         m.dimms.forEach((d, i) => {
           const x = c.x + pad + i * (tw + 4);
-          const r = el("rect", { x, y: ty, width: tw, height: 34, rx: 4,
+          const r = el("rect", { x, y: ty, width: tw, height: 68, rx: 4,
             fill: d.populated ? "var(--sand)" : "none",
             stroke: d.populated ? "none" : "var(--muted)", "stroke-dasharray": d.populated ? "" : "3 3", opacity: d.populated ? 0.75 : 1 }, g);
           tip(r, `${d.slot}\n${d.populated ? (d.sizeMb/1024).toFixed(0)+" GB "+(d.type??"")+" "+(d.speedMts??"")+"MT/s" + (d.usedMb != null ? `\nused ~${(d.usedMb/1024).toFixed(1)} GB (estimated)` : "") : "empty"}`);
           if (d.populated) {
             if (d.usedMb != null && d.sizeMb) {
               const frac = Math.min(1, d.usedMb / d.sizeMb);
-              const fh = Math.max(2, Math.round(30 * frac));
-              el("rect", { x: x + 2, y: ty + 32 - fh, width: tw - 4, height: fh, rx: 3, fill: "var(--accent)", opacity: 0.55 }, g);
+              const fh = Math.max(2, Math.round(64 * frac));
+              el("rect", { x: x + 2, y: ty + 66 - fh, width: tw - 4, height: fh, rx: 3, fill: "var(--accent)", opacity: 0.55 }, g);
             }
-            const t = el("text", { x: x + tw/2, y: ty + 21, "text-anchor": "middle", "font-size": 9, fill: "#1F1E1C", "font-family": "var(--mono)" }, g);
+            const t = el("text", { x: x + tw/2, y: ty + 38, "text-anchor": "middle", "font-size": 9, fill: "#1F1E1C", "font-family": "var(--mono)" }, g);
             t.textContent = d.usedMb != null && d.sizeMb ? `${(d.usedMb/1024).toFixed(0)}/${(d.sizeMb/1024).toFixed(0)}` : (d.sizeMb/1024).toFixed(0);
           }
         });
-        ty += 46;
+        ty += 80;
       }
       const used = (m.totalKb - m.availableKb) / 1e6;
       const cached = m.cachedKb / 1e6;
@@ -471,7 +481,7 @@ async function engineAction(action, url) {
   try {
     r = await fetch("/api/" + action, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url }),
+      body: JSON.stringify({ url, node }),
     }).then((x) => x.json());
   } catch (e) { r = { ok: false, error: String(e) }; }
   toast(action === "release"
@@ -495,18 +505,46 @@ function toast(msg) {
   toastTimer = setTimeout(() => { t.style.opacity = "0"; }, 2600);
 }
 
+// Engine-field pills: quant / ctx / vram / gpu-cpu rendered as discrete labeled
+// cells instead of one concatenated stat line (cosmetic adjustment 3). Values
+// come from each engine API when it reports them; an em-dash means the source
+// is silent for that field.
+function drawFieldPills(g, x, y, m, maxW) {
+  const fields = [
+    ["quant", m.quant ?? "—"],
+    ["ctx", m.ctxLen != null ? String(m.ctxLen) : "—"],
+    ["vram", fmtGB(m.vramBytes)],
+    ["gpu/cpu", (m.layersGpu ?? "?") + "/" + (m.layersCpu ?? "?")],
+  ];
+  let cx = x;
+  for (const [lab, val] of fields) {
+    const w = Math.round((String(lab).length + 1 + String(val).length) * 6.2) + 16;
+    if (cx + w > x + maxW) break;
+    el("rect", { x: cx, y, width: w, height: 17, rx: 8.5, fill: "none", stroke: "var(--border)" }, g);
+    const tx = el("text", { x: cx + 8, y: y + 12, class: "field-pill" }, g);
+    const l1 = document.createElementNS(NS, "tspan");
+    l1.setAttribute("class", "pill-lab");
+    l1.textContent = lab + " ";
+    const l2 = document.createElementNS(NS, "tspan");
+    l2.textContent = String(val);
+    tx.appendChild(l1);
+    tx.appendChild(l2);
+    cx += w + 8;
+  }
+}
+
 function drawInferencePanel() {
   // One stacked card per engine — online engines live, released ones show
   // their paused state with a wake action.
   const list = snap.engines.filter((e) => e.online || e.phase === "released");
   if (!list.length) return;
-  const local = node === "local";
   const y0 = (layout.footerBar?.y ?? layout.height) + 60;
   const rowH = 18;
+  const modelH = 36; // name row + engine-field pill row (cosmetic adjustment 3)
   const blocks = list.map((e) => {
     const rel = e.phase === "released";
     const ms = rel ? [] : e.models.slice(0, 4);
-    const h = 40 + ms.length * rowH + (rel ? rowH : (e.models.length > 4 ? rowH : 6));
+    const h = 40 + ms.length * modelH + (rel ? rowH : (e.models.length > 4 ? rowH : 6));
     return { e, ms, h, rel, more: rel ? 0 : e.models.length - ms.length };
   });
   const total = blocks.reduce((a, b) => a + b.h, 0) + 12 * (blocks.length - 1) + 24;
@@ -518,8 +556,9 @@ function drawInferencePanel() {
     el("rect", { x: 24, y, width: layout.width - 48, height: b.h, rx: 14, class: "card-rect" }, g);
     const tps = b.e.tokensSec ? ` · ${b.e.tokensSec.toFixed(1)} tok/s` : "";
     title(g, 40, y + 24, `${b.e.kind} @ ${b.e.url} — ${b.rel ? "released" : (b.e.phase ?? "idle")}${b.rel ? "" : tps}`);
-    // release / wake button — local view only; demo engines are inert
-    if (local && !b.e.url.startsWith("demo://")) {
+    // release / wake button — shown on local AND mirrored nodes; the server
+    // forwards actions to the node that owns the engines. Demo engines inert.
+    if (!b.e.url.startsWith("demo://")) {
       const lbl = b.rel ? "wake" : "release";
       const bw = 74, bh = 22, bx = layout.width - 48 - bw - 14, by = y + 10;
       const bg = el("rect", { x: bx, y: by, width: bw, height: bh, rx: 11, class: "eng-btn" }, g);
@@ -530,9 +569,12 @@ function drawInferencePanel() {
       tip(bg, b.rel ? "Resume monitoring — engine will be probed again (may cold-reload)" : "Unload models from VRAM and pause monitoring so host idle-release can fire");
     }
     if (b.rel) stat(g, 40, y + 44, layout.width - 80, "released — zero atlas traffic; VRAM frees once no client keeps it busy");
-    b.ms.forEach((m, i) => stat(g, 40, y + 44 + (b.rel ? rowH : 0) + i * rowH, layout.width - 80,
-      `${m.name} · ${fmtGB(m.sizeBytes)} · quant ${m.quant ?? "—"} · ctx ${m.ctxLen ?? "—"} · vram ${fmtGB(m.vramBytes)} · gpu/cpu ${m.layersGpu ?? "?"}/${m.layersCpu ?? "?"}`));
-    if (b.more > 0) stat(g, 40, y + 44 + (b.rel ? rowH : 0) + b.ms.length * rowH, layout.width - 80, `+${b.more} more model(s)`);
+    b.ms.forEach((m, i) => {
+      const my = y + 44 + i * modelH;
+      stat(g, 40, my, layout.width - 80, m.name + " · " + fmtGB(m.sizeBytes) + (m.params ? " · " + m.params : ""));
+      drawFieldPills(g, 40, my + 6, m, layout.width - 80);
+    });
+    if (b.more > 0) stat(g, 40, y + 44 + b.ms.length * modelH, layout.width - 80, "+" + b.more + " more model(s)");
     y += b.h + 12;
   }
 }

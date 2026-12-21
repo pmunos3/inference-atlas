@@ -66,7 +66,8 @@ mode recolors everything from your live `colors.toml` (gpuwatch-style).
   llama.cpp/vLLM use a native `/release` when the build has one, otherwise
   idle-pause. Released state persists in `config.toml` (`released_urls`) and is
   recoverable from the settings panel across restarts. Release/wake buttons act
-  on the local node's engines; mirrored node tabs show state read-only. Full procedure: see
+  on the viewed node's engines — on a mirrored node the action is forwarded to
+  that node, which owns the engines and the released state. Full procedure: see
   [VRAM release & wake](#vram-release--wake--procedure).
 - **Degrades gracefully:** missing `dmidecode`, no NVIDIA, no engine, no `lsblk`
   all render placeholders instead of crashing.
@@ -148,8 +149,8 @@ zero Atlas traffic at any probe setting.
 
 ### Release — free VRAM
 
-1. Open the inference view (`2`) on the **local** node tab (mirrored node tabs
-   are read-only — no buttons there).
+1. Open the inference view (`2`) on the node tab whose engines you want to
+   act on — buttons work on the local node and on mirrored nodes alike.
 2. Click an engine card's **release** button, or press `R`: it releases the
    first online engine, or wakes the first released engine if one exists
    (toggle behaviour).
@@ -195,10 +196,10 @@ cold reload if the host unloaded the model in the meantime.
 
 ### Troubleshooting
 
-- **No release/wake buttons:** they render only in the inference view of the
-  local node. A window opened before an upgrade can also show stale HTML —
-  hard-refresh (Ctrl+Shift+R); the server sends `Cache-Control: no-store` so
-  this stops recurring.
+- **No release/wake buttons:** they render in the inference view (local and
+  mirrored nodes; demo engines are inert). A window opened before an upgrade
+  can show stale HTML — hard-refresh (Ctrl+Shift+R); the server sends
+  `Cache-Control: no-store` so a reload always picks up the current build.
 - **UI unreachable on localhost:** `bind` may be set to a tailnet IP — open
   the UI at that address, not `127.0.0.1`. The service's startup log prints
   the exact URL — `journalctl --user -u inference-atlas | grep serving` —

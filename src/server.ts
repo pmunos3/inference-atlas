@@ -114,6 +114,27 @@ export function startServer(cfg: AtlasConfig = loadConfig()): ServerHandles {
     return n;
   };
 
+  // Forward a release/wake action to a mirrored node and pass its JSON
+  // response through untouched, so the buttons work identically on remote views.
+  const forwardAction = async (n: (typeof nodes)[number], pathname: string, target: string) => {
+    try {
+      const ctrl = new AbortController();
+      const to = setTimeout(() => ctrl.abort(), 4000);
+      const r = await fetch(n.url + pathname, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: target }),
+        signal: ctrl.signal,
+      });
+      clearTimeout(to);
+      const j = await r.json().catch(() => ({ ok: false, error: "HTTP " + r.status }));
+      return Response.json(j, { status: r.ok ? 200 : r.status });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return Response.json({ ok: false, error: "node unreachable: " + msg }, { status: 502 });
+    }
+  };
+
   const poll = async () => {
     if (polling) return;
     polling = true;
@@ -197,9 +218,15 @@ export function startServer(cfg: AtlasConfig = loadConfig()): ServerHandles {
         return new Response("method not allowed", { status: 405 });
       }
       if (url.pathname === "/api/release" && req.method === "POST") {
-        const b = (await req.json().catch(() => ({}))) as { url?: string };
+        const b = (await req.json().catch(() => ({}))) as { url?: string; node?: string };
         const target = String(b.url ?? "").replace(/\/+$/, "");
         if (!target) return Response.json({ ok: false, error: "url required" }, { status: 400 });
+        // Mirrored-node action: the engines belong to the remote node — forward.
+        if (b.node && b.node !== "local") {
+          const n = nodes.find((x) => x.id === b.node);
+          if (!n) return Response.json({ ok: false, error: "unknown node: " + b.node }, { status: 404 });
+          return await forwardAction(n, "/api/release", target);
+        }
         const eng = (latest?.engines ?? []).find((e) => e.url.replace(/\/+$/, "") === target);
         if (!eng) return Response.json({ ok: false, error: "engine not in snapshot" }, { status: 404 });
         const res = await unloadEngine(eng);
@@ -208,9 +235,14 @@ export function startServer(cfg: AtlasConfig = loadConfig()): ServerHandles {
         return Response.json({ ok: res.ok, via: res.via, detail: res.detail, url: eng.url });
       }
       if (url.pathname === "/api/wake" && req.method === "POST") {
-        const b = (await req.json().catch(() => ({}))) as { url?: string };
+        const b = (await req.json().catch(() => ({}))) as { url?: string; node?: string };
         const target = String(b.url ?? "").replace(/\/+$/, "");
         if (!target) return Response.json({ ok: false, error: "url required" }, { status: 400 });
+        if (b.node && b.node !== "local") {
+          const n = nodes.find((x) => x.id === b.node);
+          if (!n) return Response.json({ ok: false, error: "unknown node: " + b.node }, { status: 404 });
+          return await forwardAction(n, "/api/wake", target);
+        }
         setEngineReleased(target, false);
         saveConfigChanges({ released_urls: releasedList() });
         return Response.json({ ok: true, url: target });

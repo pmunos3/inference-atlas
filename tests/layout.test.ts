@@ -98,10 +98,78 @@ test("layout: active trace speed scales with gpu util", () => {
   expect(pcie.speed).toBeGreaterThan(0.5);
 });
 
+test("layout: cpu card is content-sized and vertically centered in the band", () => {
+  const l = computeLayout(demoSnapshot());
+  const cpu = l.cards.find((c) => c.id === "cpu")!;
+  const mem = l.cards.find((c) => c.id === "mem")!;
+  // content-sized: shorter than the mem card (both are content-fit now)
+  expect(cpu.h).toBeLessThan(mem.h);
+  // vertically centered: equal margins above and below within the band
+  const above = cpu.y - mem.y;
+  const below = mem.y + mem.h - (cpu.y + cpu.h);
+  expect(Math.abs(above - below)).toBeLessThanOrEqual(1);
+});
+
+test("layout: top-row bus channels are wide enough for labeled traces", () => {
+  const l = computeLayout(demoSnapshot());
+  const gpu = l.cards.find((c) => c.id === "gpu-pool")!;
+  const cpu = l.cards.find((c) => c.id === "cpu")!;
+  const mem = l.cards.find((c) => c.id === "mem")!;
+  // each channel must fit a trace pill (longest label "PCIe x16" renders ~67px)
+  expect(cpu.x - (gpu.x + gpu.w)).toBeGreaterThanOrEqual(72);
+  expect(mem.x - (cpu.x + cpu.w)).toBeGreaterThanOrEqual(72);
+});
+
 test("demo: snapshot is well-formed", () => {
   const s = demoSnapshot();
   expect(s.demo).toBe(true);
   expect(s.gpus.length).toBeGreaterThan(0);
   expect(s.cpu!.perCore.length).toBe(32);
   expect(s.engines[0].models[0].quant).toBe("Q4_K_M");
+});
+
+test("layout: gpu pool + display cards are content-fit", () => {
+  const l = computeLayout(demoSnapshot());
+  const pool = l.cards.find((c) => c.id === "gpu-pool")!;
+  const disp = l.cards.find((c) => c.id === "gpu-display")!;
+  // drawCard geometry: 62 title zone + 48/row + 32 row tail + 14 padding (2 GPUs)
+  expect(pool.h).toBe(62 + 48 + 32 + 14);
+  // display card: 58 title zone + 19 row tail + 14 padding (1 GPU)
+  expect(disp.h).toBe(58 + 19 + 14);
+});
+
+test("layout: mem card is content-fit with doubled DIMM tiles and centered", () => {
+  const l = computeLayout(demoSnapshot());
+  const mem = l.cards.find((c) => c.id === "mem")!;
+  const cpu = l.cards.find((c) => c.id === "cpu")!;
+  // 62 title zone + 68px DIMM tiles (doubled) + 60 label/bar/stat/slack
+  expect(mem.h).toBe(62 + 68 + 60);
+  // content-fit: shorter than the GPU column band it sits beside
+  const pool = l.cards.find((c) => c.id === "gpu-pool")!;
+  const disp = l.cards.find((c) => c.id === "gpu-display")!;
+  expect(mem.h).toBeLessThan(pool.h + 14 + disp.h);
+  // centered in the band: equal margins relative to the cpu card (±1px)
+  const above = cpu.y - mem.y;
+  const below = mem.y + mem.h - (cpu.y + cpu.h);
+  expect(Math.abs(above - below)).toBeLessThanOrEqual(1);
+});
+
+test("layout: display GPU card gets a back trace to the cpu", () => {
+  const l = computeLayout(demoSnapshot());
+  const t = l.traces.find((x) => x.id === "trace-pcie-display");
+  expect(t).toBeTruthy();
+  expect(t!.from).toBe("gpu-display");
+  expect(t!.to).toBe("cpu");
+  const disp = l.cards.find((c) => c.id === "gpu-display")!;
+  const cpu = l.cards.find((c) => c.id === "cpu")!;
+  const nums = t!.d.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
+  expect(nums[0]).toBe(disp.x + disp.w); // starts on the display card's right edge
+  expect(nums[nums.length - 2]).toBe(cpu.x); // ends on the cpu's left edge
+  const entryY = nums[nums.length - 1];
+  expect(entryY).toBeGreaterThan(cpu.y);
+  expect(entryY).toBeLessThan(cpu.y + cpu.h);
+  // enters below the PCIe pool trace line so the two never overlap
+  const pcie = l.traces.find((x) => x.id === "trace-pcie-gpu")!;
+  const pcieY = Number(pcie.d.split(" ")[2]);
+  expect(entryY).toBeGreaterThan(pcieY);
 });
