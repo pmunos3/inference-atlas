@@ -80,6 +80,12 @@ export interface EngineModelInfo {
   layersGpu: number | null;
   layersCpu: number | null;
   kvCacheBytes: number | null;
+  /** Provenance of vramBytes (source + method). Shown as the vram pill's
+   * tooltip; null when the engine reports no VRAM figure. */
+  vramSource?: string | null;
+  /** Provenance of layersGpu/layersCpu (how the split was derived). Shown
+   * as the gpu/cpu pill's tooltip; null when the split is unknown. */
+  layersSource?: string | null;
 }
 
 export type EngineKind = "ollama" | "llamacpp" | "vllm" | "lmstudio";

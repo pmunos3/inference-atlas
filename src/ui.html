@@ -508,19 +508,21 @@ function toast(msg) {
 // Engine-field pills: quant / ctx / vram / gpu-cpu rendered as discrete labeled
 // cells instead of one concatenated stat line (cosmetic adjustment 3). Values
 // come from each engine API when it reports them; an em-dash means the source
-// is silent for that field.
+// is silent for that field. Where the collector derived a value locally, its
+// provenance (vramSource / layersSource) rides along as the pill tooltip.
 function drawFieldPills(g, x, y, m, maxW) {
   const fields = [
-    ["quant", m.quant ?? "—"],
-    ["ctx", m.ctxLen != null ? String(m.ctxLen) : "—"],
-    ["vram", fmtGB(m.vramBytes)],
-    ["gpu/cpu", (m.layersGpu ?? "?") + "/" + (m.layersCpu ?? "?")],
+    ["quant", m.quant ?? "—", null],
+    ["ctx", m.ctxLen != null ? String(m.ctxLen) : "—", null],
+    ["vram", fmtGB(m.vramBytes), m.vramSource ?? (m.vramBytes == null ? "engine does not report VRAM for this model" : null)],
+    ["gpu/cpu", (m.layersGpu ?? "?") + "/" + (m.layersCpu ?? "?"), m.layersSource ?? (m.layersGpu == null ? "layer split unknown — engine does not report it" : null)],
   ];
   let cx = x;
-  for (const [lab, val] of fields) {
+  for (const [lab, val, tipText] of fields) {
     const w = Math.round((String(lab).length + 1 + String(val).length) * 6.2) + 16;
     if (cx + w > x + maxW) break;
-    el("rect", { x: cx, y, width: w, height: 17, rx: 8.5, fill: "none", stroke: "var(--border)" }, g);
+    const r = el("rect", { x: cx, y, width: w, height: 17, rx: 8.5, fill: "none", stroke: "var(--border)" }, g);
+    if (tipText) tip(r, tipText);
     const tx = el("text", { x: cx + 8, y: y + 12, class: "field-pill" }, g);
     const l1 = document.createElementNS(NS, "tspan");
     l1.setAttribute("class", "pill-lab");
@@ -534,48 +536,75 @@ function drawFieldPills(g, x, y, m, maxW) {
 }
 
 function drawInferencePanel() {
-  // One stacked card per engine — online engines live, released ones show
-  // their paused state with a wake action.
+  // Engines get their OWN grouping: one labelled section per host (url
+  // host), each section listing that machine's engines — online engines
+  // live, released ones show their paused state with a wake action.
   const list = snap.engines.filter((e) => e.online || e.phase === "released");
   if (!list.length) return;
+  const hostOf = (url) => {
+    // hostname (no port): engines on the same machine group together even
+    // when they listen on different ports
+    try { return new URL(url).hostname; } catch { return url; }
+  };
+  const groups = [];
+  const gmap = new Map();
+  for (const e of list) {
+    const h = hostOf(e.url);
+    if (!gmap.has(h)) { const gr = { host: h, engines: [] }; gmap.set(h, gr); groups.push(gr); }
+    gmap.get(h).engines.push(e);
+  }
   const y0 = (layout.footerBar?.y ?? layout.height) + 60;
   const rowH = 18;
   const modelH = 36; // name row + engine-field pill row (cosmetic adjustment 3)
+  const GROUP_HEAD_H = 52; // section header + breathing room
   const blocks = list.map((e) => {
     const rel = e.phase === "released";
     const ms = rel ? [] : e.models.slice(0, 4);
     const h = 40 + ms.length * modelH + (rel ? rowH : (e.models.length > 4 ? rowH : 6));
     return { e, ms, h, rel, more: rel ? 0 : e.models.length - ms.length };
   });
-  const total = blocks.reduce((a, b) => a + b.h, 0) + 12 * (blocks.length - 1) + 24;
+  const total =
+    blocks.reduce((a, b) => a + b.h, 0) +
+    12 * blocks.length + // gap after every card (incl. the last)
+    GROUP_HEAD_H * groups.length;
   svg.setAttribute("height", y0 + total);
   svg.setAttribute("viewBox", `0 0 ${layout.width} ${y0 + total}`);
   let y = y0;
-  for (const b of blocks) {
-    const g = el("g", {}, svg);
-    el("rect", { x: 24, y, width: layout.width - 48, height: b.h, rx: 14, class: "card-rect" }, g);
-    const tps = b.e.tokensSec ? ` · ${b.e.tokensSec.toFixed(1)} tok/s` : "";
-    title(g, 40, y + 24, `${b.e.kind} @ ${b.e.url} — ${b.rel ? "released" : (b.e.phase ?? "idle")}${b.rel ? "" : tps}`);
-    // release / wake button — shown on local AND mirrored nodes; the server
-    // forwards actions to the node that owns the engines. Demo engines inert.
-    if (!b.e.url.startsWith("demo://")) {
-      const lbl = b.rel ? "wake" : "release";
-      const bw = 74, bh = 22, bx = layout.width - 48 - bw - 14, by = y + 10;
-      const bg = el("rect", { x: bx, y: by, width: bw, height: bh, rx: 11, class: "eng-btn" }, g);
-      const bt = el("text", { x: bx + bw / 2, y: by + 15, "text-anchor": "middle", class: "eng-btn-t" }, g);
-      bt.textContent = lbl;
-      const act = b.rel ? "wake" : "release";
-      bg.addEventListener("click", () => engineAction(act, b.e.url));
-      tip(bg, b.rel ? "Resume monitoring — engine will be probed again (may cold-reload)" : "Unload models from VRAM and pause monitoring so host idle-release can fire");
+  for (const gr of groups) {
+    // section header — same title/stat type language as the hardware cards
+    const online = gr.engines.filter((e) => e.online).length;
+    const released = gr.engines.length - online;
+    const gh = el("g", {}, svg);
+    title(gh, 24, y + 16, groups.length > 1 ? gr.host : "Inference engines");
+    stat(gh, 24, y + 34, layout.width - 48, `${gr.host} · ${online} online${released ? ` · ${released} released` : ""}`);
+    y += GROUP_HEAD_H;
+    for (const b of blocks) {
+      if (!gr.engines.includes(b.e)) continue;
+      const g = el("g", {}, svg);
+      el("rect", { x: 24, y, width: layout.width - 48, height: b.h, rx: 14, class: "card-rect" }, g);
+      const tps = b.e.tokensSec ? ` · ${b.e.tokensSec.toFixed(1)} tok/s` : "";
+      title(g, 40, y + 24, `${b.e.kind} @ ${b.e.url} — ${b.rel ? "released" : (b.e.phase ?? "idle")}${b.rel ? "" : tps}`);
+      // release / wake button — shown on local AND mirrored nodes; the server
+      // forwards actions to the node that owns the engines. Demo engines inert.
+      if (!b.e.url.startsWith("demo://")) {
+        const lbl = b.rel ? "wake" : "release";
+        const bw = 74, bh = 22, bx = layout.width - 48 - bw - 14, by = y + 10;
+        const bg = el("rect", { x: bx, y: by, width: bw, height: bh, rx: 11, class: "eng-btn" }, g);
+        const bt = el("text", { x: bx + bw / 2, y: by + 15, "text-anchor": "middle", class: "eng-btn-t" }, g);
+        bt.textContent = lbl;
+        const act = b.rel ? "wake" : "release";
+        bg.addEventListener("click", () => engineAction(act, b.e.url));
+        tip(bg, b.rel ? "Resume monitoring — engine will be probed again (may cold-reload)" : "Unload models from VRAM and pause monitoring so host idle-release can fire");
+      }
+      if (b.rel) stat(g, 40, y + 44, layout.width - 80, "released — zero atlas traffic; VRAM frees once no client keeps it busy");
+      b.ms.forEach((m, i) => {
+        const my = y + 44 + i * modelH;
+        stat(g, 40, my, layout.width - 80, m.name + " · " + fmtGB(m.sizeBytes) + (m.params ? " · " + m.params : ""));
+        drawFieldPills(g, 40, my + 6, m, layout.width - 80);
+      });
+      if (b.more > 0) stat(g, 40, y + 44 + b.ms.length * modelH, layout.width - 80, "+" + b.more + " more model(s)");
+      y += b.h + 12;
     }
-    if (b.rel) stat(g, 40, y + 44, layout.width - 80, "released — zero atlas traffic; VRAM frees once no client keeps it busy");
-    b.ms.forEach((m, i) => {
-      const my = y + 44 + i * modelH;
-      stat(g, 40, my, layout.width - 80, m.name + " · " + fmtGB(m.sizeBytes) + (m.params ? " · " + m.params : ""));
-      drawFieldPills(g, 40, my + 6, m, layout.width - 80);
-    });
-    if (b.more > 0) stat(g, 40, y + 44 + b.ms.length * modelH, layout.width - 80, "+" + b.more + " more model(s)");
-    y += b.h + 12;
   }
 }
 

@@ -1,4 +1,5 @@
 // Inference engine detection: Ollama, llama.cpp server, vLLM, LM Studio.
+import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -28,6 +29,248 @@ async function getText(url: string): Promise<string | null> {
 
 function mb(n: number): number {
   return Math.round(n / (1024 * 1024));
+}
+
+// ---------------------------------------------------------------------------
+// Engine resource attribution (vram + gpu/cpu layer split).
+//
+// Engine HTTP APIs are largely silent about where a model actually lives:
+//  - ollama /api/ps reports size_vram (weights resident in VRAM) but no
+//    layer counts; /api/show exposes <arch>.block_count (total layers).
+//  - llama.cpp /props in current builds exposes neither n_gpu_layers nor
+//    any VRAM figure.
+// So we attribute locally: the serving process is found by matching the
+// model path inside /proc/*/cmdline (collectors always run on the engine's
+// own host — mirrored nodes collect their own engines), its VRAM footprint
+// is summed from `nvidia-smi --query-compute-apps` per pid (a tensor-split
+// model shows one row per GPU it spans), and the layer split comes from the
+// process's --n-gpu-layers flag clamped to the GGUF block_count — or, for
+// ollama, from full-residency inference (size_vram >= size ⇒ all blocks on
+// GPU). Everything degrades to null (UI shows —/?) when a source is
+// unavailable. All lookups are cached: the UI polls at 1Hz and must not pay
+// for nvidia-smi / GGUF reads / /api/show on every snapshot.
+// ---------------------------------------------------------------------------
+
+const SMI_TTL_MS = 4000;
+const PROC_TTL_MS = 3000;
+const GGUF_HEAD_BYTES = 16 * 1024 * 1024; // metadata (incl. block_count) precedes tokenizer arrays; bounded read
+
+/** Parse `nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader,nounits`
+ * output into per-pid VRAM bytes. A pid spans one row per GPU it uses
+ * (tensor-split); those rows are summed. */
+export function parseSmiVramCsv(text: string): Map<number, number> {
+  const byPid = new Map<number, number>();
+  for (const line of text.split("\n")) {
+    const m = line.trim().match(/^(\d+)\s*,\s*([\d.]+)$/);
+    if (!m) continue;
+    const pid = parseInt(m[1], 10);
+    const mib = parseFloat(m[2]);
+    if (!Number.isFinite(pid) || !Number.isFinite(mib) || mib <= 0) continue;
+    byPid.set(pid, (byPid.get(pid) ?? 0) + Math.round(mib * 1024 * 1024));
+  }
+  return byPid;
+}
+
+let smiCache: { ts: number; byPid: Map<number, number> } = { ts: 0, byPid: new Map() };
+
+async function smiVramByPid(): Promise<Map<number, number>> {
+  const now = Date.now();
+  if (now - smiCache.ts < SMI_TTL_MS) return smiCache.byPid;
+  smiCache.ts = now; // stamp BEFORE awaiting: a slow call must not stampede
+  try {
+    const out = await new Promise<string>((resolve, reject) => {
+      execFile("nvidia-smi", ["--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"], { timeout: 2500 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
+    });
+    smiCache.byPid = parseSmiVramCsv(out);
+  } catch {
+    smiCache.byPid = new Map(); // no nvidia-smi (non-NVIDIA host) — VRAM stays unknown
+  }
+  return smiCache.byPid;
+}
+
+interface LocalProc {
+  pid: number;
+  cmdline: string;
+}
+
+const procCache = new Map<string, { ts: number; hit: LocalProc | null }>();
+
+/** Find the local process serving `modelPath` by scanning /proc/<pid>/cmdline
+ * (Linux only; the collector runs on the engine's own host, and socket-
+ * activated engines still show the model path in the backend's cmdline).
+ * Negative results are cached too, so an engine without a local process
+ * doesn't rescan /proc on every poll. */
+async function findProcessByModelPath(modelPath: string): Promise<LocalProc | null> {
+  if (process.platform !== "linux" || !modelPath) return null;
+  const now = Date.now();
+  const hit = procCache.get(modelPath);
+  if (hit && now - hit.ts < PROC_TTL_MS) return hit.hit;
+  let found: LocalProc | null = null;
+  try {
+    const { readdir, readFile } = await import("node:fs/promises");
+    for (const name of await readdir("/proc")) {
+      if (!/^\d+$/.test(name)) continue;
+      try {
+        const raw = await readFile(`/proc/${name}/cmdline`, "utf8");
+        if (raw.includes(modelPath)) {
+          found = { pid: parseInt(name, 10), cmdline: raw.replace(/\0+/g, " ") };
+          break;
+        }
+      } catch {
+        /* process vanished mid-scan */
+      }
+    }
+  } catch {
+    /* /proc unreadable */
+  }
+  procCache.set(modelPath, { ts: now, hit: found });
+  return found;
+}
+
+/** Parse --n-gpu-layers / -ngl out of a process command line. */
+export function parseNglFromCmdline(cmdline: string): number | null {
+  const m = cmdline.match(/(?:--n-gpu-layers|-ngl)(?:=|\s+)(\d+)/);
+  return m ? parseInt(m[1], 10) : null;
+}
+
+/** True for GGUF / ollama model_info keys that carry the layer count. */
+export function isBlockCountKey(key: string): boolean {
+  return (
+    key.endsWith(".block_count") ||
+    key.endsWith(".layer_count") ||
+    key === "block_count" ||
+    key === "layer_count" ||
+    key === "llama.block_count" ||
+    key === "llama.layer_count"
+  );
+}
+
+/** Minimal GGUF v2/v3 metadata walker: returns the first *.block_count /
+ * *.layer_count value found in `head` (a prefix of the model file), or
+ * null. Pure and bounded: every read is length-checked, so a truncated or
+ * hostile buffer can never throw or run away. */
+export function parseGgufBlockCount(head: Buffer): number | null {
+  if (head.length < 24 || head.readUInt32LE(0) !== 0x46554747) return null; // "GGUF" magic
+  const version = head.readUInt32LE(4);
+  if (version !== 2 && version !== 3) return null;
+  const kvCount = Number(head.readBigUInt64LE(16));
+  const TSIZE: Record<number, number> = { 0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8 };
+  let off = 24;
+  const rdStr = (): string | null => {
+    if (off + 8 > head.length) return null;
+    const n = Number(head.readBigUInt64LE(off));
+    off += 8;
+    if (n > head.length - off) return null;
+    const s = head.toString("utf8", off, off + n);
+    off += n;
+    return s;
+  };
+  for (let i = 0; i < kvCount; i++) {
+    const key = rdStr();
+    if (key === null || off + 4 > head.length) return null;
+    const vt = head.readUInt32LE(off);
+    off += 4;
+    if (vt === 8) {
+      if (rdStr() === null) return null; // string value
+    } else if (vt === 9) {
+      // array: element type + count + elements (skip; may be huge)
+      if (off + 12 > head.length) return null;
+      const et = head.readUInt32LE(off);
+      off += 4;
+      const cnt = Number(head.readBigUInt64LE(off));
+      off += 8;
+      if (et === 8) {
+        for (let j = 0; j < cnt; j++) if (rdStr() === null) return null;
+      } else {
+        const sz = TSIZE[et];
+        if (!sz || cnt > (head.length - off) / sz) return null;
+        off += cnt * sz;
+      }
+    } else if (vt === 4 || vt === 5) {
+      // uint32 / int32 — where block_count lives
+      const v = head.readUInt32LE(off);
+      off += 4;
+      if (isBlockCountKey(key)) return v >>> 0;
+    } else {
+      const sz = TSIZE[vt];
+      if (!sz || off + sz > head.length) return null;
+      off += sz;
+    }
+  }
+  return null;
+}
+
+const ggufCache = new Map<string, number | null>();
+
+async function ggufBlockCount(modelPath: string): Promise<number | null> {
+  try {
+    const { stat, open } = await import("node:fs/promises");
+    const st = await stat(modelPath);
+    const ck = `${modelPath}|${st.mtimeMs}|${st.size}`;
+    if (ggufCache.has(ck)) return ggufCache.get(ck)!;
+    const fd = await open(modelPath, "r");
+    try {
+      const buf = Buffer.alloc(Math.min(st.size, GGUF_HEAD_BYTES));
+      await fd.read(buf, 0, buf.length, 0);
+      const n = parseGgufBlockCount(buf);
+      if (ggufCache.size >= 32) ggufCache.delete(ggufCache.keys().next().value!); // bounded
+      ggufCache.set(ck, n);
+      return n;
+    } finally {
+      await fd.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** Derive the GPU/CPU layer split for an ollama model. Ollama exposes no
+ * n_gpu_layers; when the whole model is VRAM-resident (size_vram >= size)
+ * every block is on GPU, otherwise the split is estimated from the weight
+ * ratio (KV cache is not modelled — approximation, labelled as such). */
+export function deriveOllamaLayers(
+  blockCount: number | null,
+  sizeBytes: number | null,
+  sizeVramBytes: number | null,
+): { gpu: number | null; cpu: number | null } {
+  if (!blockCount || blockCount <= 0 || !sizeBytes || sizeBytes <= 0 || sizeVramBytes === null) return { gpu: null, cpu: null };
+  if (sizeVramBytes >= sizeBytes) return { gpu: blockCount, cpu: 0 };
+  const gpu = Math.max(0, Math.min(blockCount, Math.floor(blockCount * (sizeVramBytes / sizeBytes))));
+  return { gpu, cpu: blockCount - gpu };
+}
+
+/** First layer-count value in an ollama /api/show model_info map. */
+export function pickBlockCount(modelInfo: Record<string, number>): number | null {
+  for (const [k, v] of Object.entries(modelInfo)) if (isBlockCountKey(k) && Number.isFinite(v)) return v;
+  return null;
+}
+
+const showCache = new Map<string, Record<string, number> | null>();
+
+/** /api/show model_info for an ollama model (cached per name+digest): the
+ * only HTTP source of the total layer count. */
+async function ollamaBlockCount(base: string, name: string, digest: string): Promise<number | null> {
+  const ck = `${base}|${name}|${digest}`;
+  if (showCache.has(ck)) return pickBlockCount(showCache.get(ck)!);
+  let info: Record<string, number> | null = null;
+  try {
+    const res = await fetch(`${base}/api/show`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name }),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (res.ok) {
+      const j: any = await res.json();
+      info = {};
+      for (const [k, v] of Object.entries((j?.model_info ?? {}) as Record<string, unknown>)) if (typeof v === "number") info[k] = v;
+    }
+  } catch {
+    /* unreachable — layer split stays unknown */
+  }
+  if (showCache.size >= 64) showCache.delete(showCache.keys().next().value!); // bounded
+  showCache.set(ck, info);
+  return info ? pickBlockCount(info) : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -232,17 +475,36 @@ export function probedTokensSec(url: string): number | null {
 async function probeOllama(base: string): Promise<EngineInfo | null> {
   const ps = await getJson(`${base}/api/ps`);
   if (!ps || !Array.isArray(ps.models)) return null;
-  const models: EngineModelInfo[] = ps.models.map((m: any) => ({
-    name: String(m.name ?? "unknown"),
-    sizeBytes: typeof m.size === "number" ? m.size : null,
-    vramBytes: typeof m.size_vram === "number" ? m.size_vram : null,
-    quant: m.details?.quantization_level != null ? String(m.details.quantization_level) : null,
-    params: m.details?.parameter_size != null ? String(m.details.parameter_size) : null,
-    ctxLen: typeof m.context_length === "number" ? m.context_length : null,
-    layersGpu: null,
-    layersCpu: null,
-    kvCacheBytes: null,
-  }));
+  const models: EngineModelInfo[] = await Promise.all(
+    ps.models.map(async (m: any) => {
+      const name = String(m.name ?? "unknown");
+      const size = typeof m.size === "number" ? m.size : null;
+      const sizeVram = typeof m.size_vram === "number" ? m.size_vram : null;
+      const digest = typeof m.digest === "string" ? m.digest : "";
+      // layer split: /api/show block_count + residency inference (ollama
+      // exposes no n_gpu_layers over HTTP)
+      const blockCount = await ollamaBlockCount(base, name, digest);
+      const layers = deriveOllamaLayers(blockCount, size, sizeVram);
+      return {
+        name,
+        sizeBytes: size,
+        vramBytes: sizeVram,
+        vramSource: sizeVram !== null ? "ollama /api/ps size_vram — model weights resident in VRAM" : null,
+        quant: m.details?.quantization_level != null ? String(m.details.quantization_level) : null,
+        params: m.details?.parameter_size != null ? String(m.details.parameter_size) : null,
+        ctxLen: typeof m.context_length === "number" ? m.context_length : null,
+        layersGpu: layers.gpu,
+        layersCpu: layers.cpu,
+        layersSource:
+          layers.gpu !== null
+            ? layers.cpu === 0
+              ? `full VRAM residency (size_vram ≥ size) — ${layers.gpu}/${layers.gpu} blocks on GPU`
+              : `estimated from weight ratio (approximation) — ${layers.gpu}/${layers.gpu + layers.cpu} blocks`
+            : null,
+        kvCacheBytes: null,
+      };
+    }),
+  );
   return { kind: "ollama", url: base, online: true, models, tokensSec: null, phase: models.length > 0 ? "loaded" : "idle", error: null };
 }
 
@@ -259,15 +521,46 @@ async function probeLlamaCpp(base: string): Promise<EngineInfo | null> {
     } catch {
       // path may be on another host or unreadable
     }
+    // Resource attribution: /props in current builds reports neither VRAM
+    // nor n_gpu_layers, so find the local serving process (model path in
+    // cmdline — works through socket-activation proxies), sum its nvidia-smi
+    // footprint across GPUs, and derive the layer split from --n-gpu-layers
+    // clamped to the GGUF block_count.
+    let vramBytes: number | null = null;
+    let vramSource: string | null = null;
+    let layersGpu: number | null = typeof props.n_gpu_layers === "number" ? props.n_gpu_layers : null;
+    let layersCpu: number | null = null;
+    let layersSource: string | null = null;
+    const proc = await findProcessByModelPath(String(modelPath));
+    if (proc) {
+      const smi = await smiVramByPid();
+      const vram = smi.get(proc.pid);
+      if (vram != null) {
+        vramBytes = vram;
+        vramSource = `nvidia-smi process memory (pid ${proc.pid}, summed across GPUs)`;
+      }
+      const ngl = parseNglFromCmdline(proc.cmdline);
+      const blockCount = await ggufBlockCount(String(modelPath));
+      if (ngl !== null && blockCount !== null) {
+        layersGpu = Math.min(ngl, blockCount);
+        layersCpu = Math.max(0, blockCount - layersGpu);
+        layersSource =
+          ngl >= blockCount
+            ? `--n-gpu-layers ${ngl} ≥ ${blockCount} GGUF blocks — full offload to GPU`
+            : `--n-gpu-layers ${ngl} of ${blockCount} GGUF blocks`;
+      }
+    }
     models.push({
       name: String(modelPath).split("/").pop() ?? "model",
       sizeBytes,
-      vramBytes: null,
+      vramBytes,
+      vramSource,
       quant: props.model_ftype ? String(props.model_ftype).replace(/^Q/, "Q") : null,
       params: props.model_alias ? String(props.model_alias) : null,
       ctxLen: props.default_generation_settings?.n_ctx ?? props.n_ctx ?? null, // n_ctx is nested under dgs in current builds
-      layersGpu: props.n_gpu_layers ?? null,
-      layersCpu: null,
+      layersGpu,
+      layersCpu,
+      layersSource,
       kvCacheBytes: null,
     });
   }
