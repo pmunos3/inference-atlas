@@ -23,6 +23,7 @@ export function demoSnapshot(): Snapshot {
       perCore: Array.from({ length: 32 }, (_, i) => ({ idx: i, pct: Math.round(wave(3000 + i * 137, i) * 100) })),
       clockMHz: 4200 + Math.round(wave(5000) * 1200),
       tempC: Math.round((45 + wave(8000) * 30) * 10) / 10,
+      powerW: Math.round((25 + load * 1.4) * 10) / 10,
     },
     mem: {
       totalKb: 67108864,

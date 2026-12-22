@@ -15,7 +15,7 @@ mode recolors everything from your live `colors.toml` (gpuwatch-style).
 ## Features
 
 - **View 1 — Layout:** top-down board with CPU (per-core load heatmap, clock,
-  temp), DRAM (DIMM slot tiles when `dmidecode` is available, per-DIMM
+  temp, package power via RAPL), DRAM (DIMM slot tiles when `dmidecode` is available, per-DIMM
   estimated used-memory bars, used/cached/free bar), an **inference pool** card grouping every compute GPU (VRAM/util bars,
   power, temp per row), a separate **Display / OS** card for the GPU driving
   your monitors (detected via `display_active`, display-class names, or

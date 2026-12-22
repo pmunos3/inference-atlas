@@ -54,7 +54,7 @@ src/
   demo.ts         simulation mode (spec's placeholder RTX 4090 / Ryzen 9 7950X)
   types.ts        Snapshot data model
   collectors/
-    cpu.ts        /proc/cpuinfo, /proc/stat deltas (per-core), cpufreq, k10temp/coretemp
+    cpu.ts        /proc/cpuinfo, /proc/stat deltas (per-core), cpufreq, k10temp/coretemp, RAPL package power (powercap delta)
     memory.ts     /proc/meminfo + dmidecode DIMM slots (cached 10 min, degrades if absent)
     gpu.ts        nvidia-smi CSV; AMD sysfs fallback; Intel → graceful empty
     storage.ts    lsblk JSON (mountpoints inherited from partitions), /sys/block stat
@@ -67,7 +67,7 @@ src/
 
 Collectors run on a timer (`poll_hz`, default 2, clamped 2–10). Each poll builds
 a `Snapshot`; delta-based metrics (CPU load, disk MB/s) keep previous raw
-counters in module state. The server caches the latest snapshot; the UI polls
+counters in module state; CPU package power instead measures its own short wrap-corrected delta-energy window per poll. The server caches the latest snapshot; the UI polls
 `/api/snapshot` every second and renders via the pure layout engine.
 
 ## Degradation matrix (spec requirement)
@@ -79,6 +79,7 @@ counters in module state. The server caches the latest snapshot; the UI polls
 | engine offline        | engines[] empty; footer bar shows dashed placeholder |
 | lsblk missing         | disks[] empty; placeholder disk card      |
 | sensors/hwmon absent  | temp fields render as "—"                 |
+| RAPL energy_uj unreadable | CPU power field renders as a dash |
 
 ## Verified on target (home-lab AMD box, 2026-12-17)
 

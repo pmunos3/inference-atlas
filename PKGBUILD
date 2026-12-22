@@ -29,4 +29,8 @@ package() {
     "${pkgdir}/usr/share/icons/hicolor/scalable/apps/${_pkgname}.svg"
   install -Dm644 "${srcdir}/${_pkgname}-${pkgver}/LICENSE" \
     "${pkgdir}/usr/share/licenses/${_pkgname}/LICENSE"
+  # RAPL energy counters are root-owned 0400 by default; ship the udev rule
+  # so packaged installs get readable CPU package power out of the box.
+  install -Dm644 "${srcdir}/${_pkgname}-${pkgver}/share/99-inference-atlas-rapl.rules" \
+    "${pkgdir}/usr/lib/udev/rules.d/99-inference-atlas-rapl.rules"
 }

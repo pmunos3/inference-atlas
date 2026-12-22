@@ -1,0 +1,8 @@
+# inference-atlas - CPU package power via RAPL.
+#
+# The powercap energy counters (energy_uj) ship 0400 root:root, so the
+# unprivileged dashboard service cannot read them and the CPU card would
+# show no power reading. This rule makes them world-readable; energy
+# telemetry is not sensitive. Package power is computed as the counter
+# delta over a short window (see src/collectors/cpu.ts).
+SUBSYSTEM=="powercap", KERNEL=="intel-rapl*", ACTION=="add|change|bind|move", RUN+="/bin/chmod 0444 /sys$devpath/energy_uj"

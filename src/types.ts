@@ -33,6 +33,8 @@ export interface CpuInfo {
   perCore: CoreLoad[];
   clockMHz: number | null;
   tempC: number | null;
+  /** CPU package power (W) via RAPL energy-counter delta; null when no readable package zone. */
+  powerW: number | null;
 }
 
 export interface DimmSlot {

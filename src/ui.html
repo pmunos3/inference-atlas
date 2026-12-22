@@ -382,7 +382,7 @@ function drawCard(c) {
         tip(r, `core ${cpu.perCore[i].idx}: ${cpu.perCore[i].pct}%`);
       }
       ty += rows * (cell + 3) + 12;
-      stat(g, c.x + pad, ty, innerW, `load ${cpu.loadPct ?? "—"}%  ${cpu.clockMHz ?? "—"}MHz  ${cpu.tempC != null ? cpu.tempC + "°C" : "—"}`);
+      stat(g, c.x + pad, ty, innerW, `load ${cpu.loadPct ?? "—"}%  ${cpu.clockMHz ?? "—"}MHz  ${cpu.powerW != null ? cpu.powerW.toFixed(1) + "W" : "—"}  ${cpu.tempC != null ? cpu.tempC + "°C" : "—"}`);
     }
   } else if (c.kind === "mem") {
     const m = snap.mem;

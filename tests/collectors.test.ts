@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { collectCpu } from "../src/collectors/cpu";
+import { collectCpu, raplDeltaWatts, isPackageZoneName } from "../src/collectors/cpu";
 import { collectMem } from "../src/collectors/memory";
 import { collectGpus, gpuRole } from "../src/collectors/gpu";
 import { collectDisks } from "../src/collectors/storage";
@@ -17,6 +17,11 @@ test("cpu collector returns well-formed data", async () => {
   if (cpu2.loadPct !== null) {
     expect(cpu2.loadPct).toBeGreaterThanOrEqual(0);
     expect(cpu2.loadPct).toBeLessThanOrEqual(100);
+  }
+  expect(cpu.powerW === null || typeof cpu.powerW === "number").toBe(true);
+  if (cpu.powerW !== null) {
+    expect(cpu.powerW).toBeGreaterThanOrEqual(0);
+    expect(cpu.powerW).toBeLessThan(1000); // sanity: no desktop package exceeds 1 kW
   }
 });
 
@@ -56,4 +61,36 @@ test("storage collector returns well-formed disks", async () => {
     expect(typeof d.name).toBe("string");
     expect(typeof d.holdsModel).toBe("boolean");
   }
+});
+test("raplDeltaWatts: plain counter delta converts to watts", () => {
+  const range = 65_000_000_000;
+  // 0.3 J over 300 ms = 1 W
+  expect(raplDeltaWatts({ energyUj: 1_000_000, rangeUj: range }, { energyUj: 1_300_000, rangeUj: range }, 300)).toBeCloseTo(1.0, 6);
+});
+
+test("raplDeltaWatts: single counter wrap corrected via range", () => {
+  const range = 65_532_610_987; // b550 package-0 real range
+  // 0.5 J before the wrap + 0.4 J after = 0.9 J in 300 ms = 3 W
+  const prev = { energyUj: range - 500_000, rangeUj: range };
+  const cur = { energyUj: 400_000, rangeUj: range };
+  expect(raplDeltaWatts(prev, cur, 300)).toBeCloseTo(3.0, 6);
+});
+
+test("raplDeltaWatts: unusable sample pairs return null", () => {
+  const range = 65_532_610_987;
+  const a = { energyUj: 0, rangeUj: range };
+  const b = { energyUj: 1_000_000, rangeUj: range };
+  expect(raplDeltaWatts(a, b, 10)).toBeNull(); // window too short to trust
+  expect(raplDeltaWatts(a, b, 60_000)).toBeNull(); // stale pair
+  expect(raplDeltaWatts({ energyUj: 0, rangeUj: 0 }, { energyUj: 1_000, rangeUj: 0 }, 300)).toBeNull(); // unknown range
+  expect(raplDeltaWatts({ energyUj: 1_000, rangeUj: 400 }, { energyUj: 500, rangeUj: 400 }, 300)).toBeNull(); // negative after wrap correction
+  expect(raplDeltaWatts({ energyUj: 0, rangeUj: 400 }, { energyUj: 1_400, rangeUj: 400 }, 300)).toBeNull(); // exceeds one counter period
+});
+
+test("isPackageZoneName: package domains only", () => {
+  expect(isPackageZoneName("package-0")).toBe(true);
+  expect(isPackageZoneName("package-1")).toBe(true);
+  expect(isPackageZoneName(" psys ")).toBe(false);
+  expect(isPackageZoneName("core")).toBe(false);
+  expect(isPackageZoneName("dram")).toBe(false);
 });
