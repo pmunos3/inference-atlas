@@ -60,14 +60,17 @@ src/
     storage.ts    lsblk JSON (mountpoints inherited from partitions), /sys/block stat
                   deltas → MB/s, nvme hwmon temps, model-file disk tagging
     engines.ts    Ollama /api/ps, llama.cpp /props, vLLM /v1/models, LM Studio;
-                  tok/s probe prefers server-reported timings.predicted_per_second
+                  tok/s probe prefers server-reported timings.predicted_per_second;
+                  router-first discovery when configured (see router.ts)
+    router.ts     llama-router contract client: tolerant GET /status parser,
+                  POST /admin/preload|unload, router engine-card builder
 ```
 
 ## Data flow
 
 Collectors run on a timer (`poll_hz`, default 2, clamped 2–10). Each poll builds
 a `Snapshot`; delta-based metrics (CPU load, disk MB/s) keep previous raw
-counters in module state; CPU package power instead measures its own short wrap-corrected delta-energy window per poll. The server caches the latest snapshot; the UI polls
+counters in module state; CPU package power instead measures its own short wrap-corrected delta-energy window per poll. When a llama-router is configured, engine discovery polls its `/status` at most once per `poll_interval_s` instead of probing each backend — the backend sockets are never hit directly, because a direct request would trigger socket activation and defeat the idle unload; an unreachable router falls back to direct probing (logged in the UI). The server caches the latest snapshot; the UI polls
 `/api/snapshot` every second and renders via the pure layout engine.
 
 ## Degradation matrix (spec requirement)
@@ -80,6 +83,7 @@ counters in module state; CPU package power instead measures its own short wrap-
 | lsblk missing         | disks[] empty; placeholder disk card      |
 | sensors/hwmon absent  | temp fields render as "—"                 |
 | RAPL energy_uj unreadable | CPU power field renders as a dash |
+| llama-router unreachable | fallback to direct per-backend probing; UI logs the fallback |
 
 ## Verified on target (home-lab AMD box, 2026-12-17)
 

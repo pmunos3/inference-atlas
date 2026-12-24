@@ -3,7 +3,8 @@ import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { EngineInfo, EngineModelInfo } from "../types";
+import type { EngineInfo, EngineModelInfo, RouterModelStatus, RouterRunState } from "../types";
+import { fetchRouterStatus, routerEngineFromStatus, routerPorts, routerAdminAction } from "./router";
 
 const TIMEOUT_MS = 1500;
 
@@ -309,8 +310,18 @@ const lastKnown = new Map<string, EngineInfo>();
 // Released engines receive ZERO probes, so the in-memory lastKnown map alone
 // would leave them invisible in the inference view after a restart. Persist
 // url→kind so a released engine keeps its identity (and its card) across restarts.
-const kindCache = new Map<string, EngineInfo["kind"]>();
+export interface KindCacheEntry { kind: EngineInfo["kind"]; source: "router" | "direct" }
+// Kinds the router can own: their cache entries are mode-bound (spec item 5 —
+// an entry discovered in a different mode is stale and invalidated on load).
+// ollama/vllm/lmstudio are always direct-probed, so they survive either mode.
+export const ROUTER_SWAPPABLE_KINDS = new Set<EngineInfo["kind"]>(["llamacpp", "llama-router"]);
+export function kindCacheValidForMode(e: KindCacheEntry, mode: "router" | "direct"): boolean {
+  return e.source === mode || !ROUTER_SWAPPABLE_KINDS.has(e.kind);
+}
+const kindCache = new Map<string, KindCacheEntry>();
 let kindCacheLoaded = false;
+// Set by detectEngines() before any cache load: which discovery mode is active.
+let routerModeConfigured = false;
 function kindCachePath(): string {
   if (process.env.INFERENCE_ATLAS_KIND_CACHE) return process.env.INFERENCE_ATLAS_KIND_CACHE;
   // keep test runs out of the real config dir (bun test sets NODE_ENV=test)
@@ -322,17 +333,28 @@ function ensureKindCacheLoaded(): void {
   kindCacheLoaded = true;
   try {
     const raw = JSON.parse(readFileSync(kindCachePath(), "utf8")) as Record<string, unknown>;
+    const mode: "router" | "direct" = routerModeConfigured ? "router" : "direct";
     for (const [u, k] of Object.entries(raw)) {
-      if (typeof k === "string") kindCache.set(u, k as EngineInfo["kind"]);
+      // Legacy format was a bare kind string (always direct-probed); current
+      // format is {kind, source}. Entries from a different mode are invalid
+      // for router-swappable kinds (spec item 5).
+      let entry: KindCacheEntry | null = null;
+      if (typeof k === "string") entry = { kind: k as EngineInfo["kind"], source: "direct" };
+      else if (k && typeof k === "object" && typeof (k as { kind?: unknown }).kind === "string") {
+        const o = k as { kind: string; source?: unknown };
+        entry = { kind: o.kind as EngineInfo["kind"], source: o.source === "router" ? "router" : "direct" };
+      }
+      if (entry && kindCacheValidForMode(entry, mode)) kindCache.set(u, entry);
     }
   } catch {
     // absent or corrupt: start empty
   }
 }
-function rememberKind(url: string, kind: EngineInfo["kind"]): void {
+function rememberKind(url: string, kind: EngineInfo["kind"], source: "router" | "direct" = "direct"): void {
   ensureKindCacheLoaded();
-  if (kindCache.get(url) === kind) return;
-  kindCache.set(url, kind);
+  const prev = kindCache.get(url);
+  if (prev && prev.kind === kind && prev.source === source) return;
+  kindCache.set(url, { kind, source });
   try {
     const p = kindCachePath();
     mkdirSync(dirname(p), { recursive: true });
@@ -345,8 +367,8 @@ export function releasedStubFor(clean: string): EngineInfo | null {
   ensureKindCacheLoaded();
   const last = lastKnown.get(clean);
   if (last) return { ...last, online: false, models: [], tokensSec: null, phase: "released", error: null };
-  const kind = kindCache.get(clean);
-  if (kind) return { kind, url: clean, online: false, models: [], tokensSec: null, phase: "released", error: null };
+  const c = kindCache.get(clean);
+  if (c) return { kind: c.kind, url: clean, online: false, models: [], tokensSec: null, phase: "released", error: null };
   return null;
 }
 
@@ -361,7 +383,8 @@ export function setEngineReleased(url: string, released: boolean): void {
   if (released) {
     releasedUrls.add(clean);
     const last = lastKnown.get(clean);
-    if (last) rememberKind(clean, last.kind); // persist identity for restarts
+    // persist identity for restarts; source reflects how the kind was found
+    if (last) rememberKind(clean, last.kind, last.kind === "llama-router" ? "router" : "direct");
   } else {
     releasedUrls.delete(clean);
   }
@@ -372,6 +395,9 @@ export function __resetEngineState(): void {
   lastKnown.clear();
   kindCache.clear();
   kindCacheLoaded = false;
+  routerModeConfigured = false;
+  routerCache = null;
+  lastRouterRun = null;
 }
 export function isEngineReleased(url: string): boolean {
   return releasedUrls.has(stripUrl(url));
@@ -615,6 +641,22 @@ export interface UnloadResult { ok: boolean; via: string; detail: string }
 export async function unloadEngine(e: EngineInfo): Promise<UnloadResult> {
   const base = stripUrl(e.url);
   if (base.startsWith("demo://")) return { ok: false, via: "none", detail: "demo engine" };
+  if (e.kind === "llama-router") {
+    // The router owns model-swap policy: unload = /admin/unload per resident
+    // model (spec). Never touch the backend sockets directly.
+    const targets = (e.router?.models ?? [])
+      .filter((m) => m.state === "loaded" || m.state === "loading")
+      .map((m) => m.id);
+    if (targets.length === 0) return { ok: true, via: "llama-router", detail: "no models resident — nothing to unload" };
+    let okAll = true;
+    const details: string[] = [];
+    for (const id of targets) {
+      const r = await routerAdminAction(base, "unload", id, 20_000);
+      okAll = okAll && r.ok;
+      details.push(`${id}: ${r.detail}`);
+    }
+    return { ok: okAll, via: "llama-router /admin/unload", detail: details.join("; ").slice(0, 300) };
+  }
   if (e.kind === "ollama") {
     let loaded: string[] = [];
     try {
@@ -653,9 +695,105 @@ export async function unloadEngine(e: EngineInfo): Promise<UnloadResult> {
   }
 }
 
-export async function detectEngines(urls: string[]): Promise<EngineInfo[]> {
+// ---- llama-router mode (spec) ------------------------------------------------
+// When a router is configured it is the authoritative source for the
+// llama.cpp-backed models: ONE GET /status per poll_interval_s replaces the
+// per-backend polling, and the backend sockets the router reports are never
+// probed directly (a direct hit would trigger socket activation and defeat
+// the idle unload). Unreachable router -> documented fallback: the direct
+// per-backend discovery below, with the fallback logged for the UI.
+interface RouterCache { ts: number; ok: boolean; entries: RouterModelStatus[]; error: string | null }
+let routerCache: RouterCache | null = null;
+let lastRouterRun: RouterRunState | null = null;
+export function getRouterRun(): RouterRunState | null {
+  return lastRouterRun;
+}
+
+function portOf(url: string): number | null {
+  try {
+    const p = new URL(url).port;
+    return p ? parseInt(p, 10) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Probe one engine URL directly (the no-router discovery path). */
+async function probeOneEngine(clean: string): Promise<EngineInfo | null> {
+  // order matters: ollama first, then llama.cpp, then openai-compatible
+  const ollama = await probeOllama(clean);
+  if (ollama) { lastKnown.set(clean, ollama); rememberKind(clean, ollama.kind); return ollama; }
+  const llama = await probeLlamaCpp(clean);
+  if (llama) { lastKnown.set(clean, llama); rememberKind(clean, llama.kind); return llama; }
+  const openai = await probeVllm(clean);
+  if (openai) { lastKnown.set(clean, openai); rememberKind(clean, openai.kind); return openai; }
+  return null;
+}
+
+/** Emit released stubs for engine URLs the current mode does not cover. */
+function stubReleased(urls: string[], results: EngineInfo[], skipPorts: Set<number>): void {
+  for (const u of urls) {
+    const clean = u.replace(/\/+$/, "");
+    if (!releasedUrls.has(clean)) continue;
+    if (skipPorts.has(portOf(u) ?? -1)) continue; // the router covers this backend
+    if (results.find((r) => r.url === clean)) continue;
+    const stub = releasedStubFor(clean);
+    if (stub) results.push(stub);
+  }
+}
+
+export async function detectEngines(
+  urls: string[],
+  router?: { url: string; pollIntervalS: number } | null,
+): Promise<EngineInfo[]> {
+  routerModeConfigured = !!router;
   ensureKindCacheLoaded();
   const results: EngineInfo[] = [];
+  if (router) {
+    const rClean = stripUrl(router.url);
+    if (releasedUrls.has(rClean)) {
+      // Released router: ZERO traffic — no /status polls at all.
+      lastRouterRun = { mode: "router", url: router.url, error: null, ts: Date.now() };
+      const stub = releasedStubFor(rClean);
+      if (stub) results.push(stub);
+      stubReleased(urls, results, new Set());
+      return results;
+    }
+    // Throttled poll: at most one /status fetch per poll_interval_s no matter
+    // how often the snapshot loop calls us (the UI polls at 1-10 Hz).
+    const now = Date.now();
+    const windowMs = Math.max(1, router.pollIntervalS) * 1000;
+    if (!routerCache || now - routerCache.ts >= windowMs) {
+      const st = await fetchRouterStatus(router.url);
+      routerCache = { ts: now, ok: st.ok, entries: st.entries, error: st.error };
+    }
+    if (routerCache.ok) {
+      lastRouterRun = { mode: "router", url: router.url, error: null, ts: now };
+      const eng = routerEngineFromStatus(router.url, routerCache.entries);
+      rememberKind(rClean, "llama-router", "router");
+      lastKnown.set(rClean, eng);
+      results.push(eng);
+      // Backend sockets the router reports are NEVER touched directly; every
+      // other engine URL (ollama, vLLM, ...) is still probed as before.
+      const ports = routerPorts(routerCache.entries);
+      const rest = urls.filter((u) => {
+        const clean = u.replace(/\/+$/, "");
+        return !releasedUrls.has(clean) && clean !== rClean && !ports.has(portOf(u) ?? -1);
+      });
+      const probed = await Promise.all(rest.map(probeOneEngine));
+      for (const p of probed) {
+        if (!p) continue;
+        results.push(p);
+        // prefer native metrics; fall back to our own probe measurement
+        if (p.tokensSec === null) p.tokensSec = probedTokensSec(p.url);
+        probeEngine(p); // fire-and-forget; updates tokensSec for later polls
+      }
+      stubReleased(urls, results, ports);
+      return results;
+    }
+    // Router unreachable -> fallback (spec item 3): direct discovery + UI log.
+    lastRouterRun = { mode: "fallback", url: router.url, error: routerCache.error, ts: now };
+  }
   await Promise.all(
     urls.map(async (base) => {
       const clean = base.replace(/\/+$/, "");
@@ -667,17 +805,13 @@ export async function detectEngines(urls: string[]): Promise<EngineInfo[]> {
         if (stub) results.push(stub);
         return;
       }
-      // order matters: ollama first, then llama.cpp, then openai-compatible
-      const ollama = await probeOllama(clean);
-      if (ollama) { lastKnown.set(clean, ollama); rememberKind(clean, ollama.kind); return void results.push(ollama); }
-      const llama = await probeLlamaCpp(clean);
-      if (llama) { lastKnown.set(clean, llama); rememberKind(clean, llama.kind); return void results.push(llama); }
-      const openai = await probeVllm(clean);
-      if (openai) { lastKnown.set(clean, openai); rememberKind(clean, openai.kind); return void results.push(openai); }
+      const e = await probeOneEngine(clean);
+      if (e) results.push(e);
     }),
   );
   for (const e of results) {
     if (e.phase === "released") continue; // no metrics refill, no inference probe
+    if (e.kind === "llama-router") continue; // status-driven; no token probe
     // prefer native metrics; fall back to our own probe measurement
     if (e.tokensSec === null) e.tokensSec = probedTokensSec(e.url);
     probeEngine(e); // fire-and-forget; updates tokensSec for later polls

@@ -114,6 +114,7 @@ export function demoSnapshot(): Snapshot {
         holdsModel: false,
       },
     ],
+    router: { mode: "router", url: "demo://llama-router", error: null, ts: Date.now() },
     engines: [
       {
         kind: "llamacpp",
@@ -135,6 +136,27 @@ export function demoSnapshot(): Snapshot {
         tokensSec: Math.round(wave(2500, 0.5) * 40 + 5),
         phase: wave(15000) > 0.3 ? "decode" : "prefill",
         error: null,
+      },
+      {
+        // llama-router status card (demo values only — public-facing)
+        kind: "llama-router",
+        url: "demo://llama-router",
+        online: true,
+        models: [],
+        tokensSec: null,
+        phase: wave(15000) > 0.3 ? "decode" : "prefill",
+        error: null,
+        router: {
+          url: "demo://llama-router",
+          totalModels: 3,
+          loadedModels: ["demo-70b-instruct"],
+          vramUsedBytes: vramUsed * 1024 * 1024,
+          models: [
+            { id: "demo-70b-instruct", state: "loaded", vramMb: vramUsed, lastRequestTs: Math.round(Date.now() / 1000 - wave(4000) * 600), pid: 42001, port: 18080 },
+            { id: "demo-27b-uncensored", state: "idle", vramMb: 0, lastRequestTs: Math.round(Date.now() / 1000 - wave(7000, 1) * 3600), pid: null, port: null },
+            { id: "demo-3b-instruct", state: "stopped", vramMb: 0, lastRequestTs: null, pid: null, port: null },
+          ],
+        },
       },
     ],
   };

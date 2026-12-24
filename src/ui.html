@@ -318,7 +318,7 @@ function gpuRole(g) {
 // The engine the atlas tracks: the one holding the largest model file
 // (primary workload wins over incidental loaded models).
 function pickEngine() {
-  const withModels = snap.engines.filter((e) => e.models.length > 0);
+  const withModels = snap.engines.filter((e) => e.models.length > 0 && e.kind !== "llama-router"); // router rows are status cards, not GGUF block bars
   if (!withModels.length) return null;
   return withModels.slice().sort((a, b) => (b.models[0].sizeBytes ?? 0) - (a.models[0].sizeBytes ?? 0))[0];
 }
@@ -490,6 +490,32 @@ async function engineAction(action, url) {
   setTimeout(refresh, 350);
 }
 
+// llama-router admin actions (spec item 4): per-model preload/unload wired to
+// the router's /admin endpoints through the local server (or a mirrored node).
+async function routerAdmin(action, model) {
+  toast((action === "preload" ? "preloading " : "unloading ") + model + "…");
+  let r;
+  try {
+    r = await fetch("/api/router-admin", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, model, node }),
+    }).then((x) => x.json());
+  } catch (e) { r = { ok: false, error: String(e) }; }
+  toast(r.ok ? action + " " + model + ": " + (r.detail ?? r.via ?? "ok")
+             : action + " failed: " + (r.error ?? "?"));
+  setTimeout(refresh, 350);
+}
+
+function agoText(ts) {
+  if (!ts) return "—";
+  const s = ts > 1e12 ? Math.floor(ts / 1000) : ts; // tolerate s or ms epochs
+  const d = Math.max(0, Math.floor(Date.now() / 1000) - s);
+  if (d < 60) return d + "s ago";
+  if (d < 3600) return Math.floor(d / 60) + "m ago";
+  if (d < 86400) return Math.floor(d / 3600) + "h ago";
+  return Math.floor(d / 86400) + "d ago";
+}
+
 let toastTimer = 0;
 function toast(msg) {
   let t = document.getElementById("toast");
@@ -557,19 +583,34 @@ function drawInferencePanel() {
   const rowH = 18;
   const modelH = 36; // name row + engine-field pill row (cosmetic adjustment 3)
   const GROUP_HEAD_H = 52; // section header + breathing room
+  // Fallback logging (spec item 3): configured router unreachable -> the panel
+  // below is direct-probed; say so (and that backend sockets may wake).
+  const bannerH = snap.router && snap.router.mode === "fallback" ? 24 : 0;
   const blocks = list.map((e) => {
     const rel = e.phase === "released";
+    if (e.kind === "llama-router" && e.router && !rel) {
+      // status-driven card: one row per model, capped at 6 like the others
+      const rows = Math.min(e.router.models.length, 6);
+      const more = e.router.models.length > 6 ? rowH : 0;
+      return { e, ms: [], h: 62 + rows * rowH + more + 8, rel, more: 0 };
+    }
     const ms = rel ? [] : e.models.slice(0, 4);
     const h = 40 + ms.length * modelH + (rel ? rowH : (e.models.length > 4 ? rowH : 6));
     return { e, ms, h, rel, more: rel ? 0 : e.models.length - ms.length };
   });
   const total =
+    bannerH +
     blocks.reduce((a, b) => a + b.h, 0) +
     12 * blocks.length + // gap after every card (incl. the last)
     GROUP_HEAD_H * groups.length;
   svg.setAttribute("height", y0 + total);
   svg.setAttribute("viewBox", `0 0 ${layout.width} ${y0 + total}`);
   let y = y0;
+  if (bannerH) {
+    const fb = el("text", { x: 24, y: y + 12, class: "stat-line", fill: "var(--sand)" }, svg);
+    fb.textContent = "llama-router unreachable — direct probing fallback" + (snap.router.error ? " (" + snap.router.error + ")" : "");
+    y += bannerH;
+  }
   for (const gr of groups) {
     // section header — same title/stat type language as the hardware cards
     const online = gr.engines.filter((e) => e.online).length;
@@ -596,13 +637,36 @@ function drawInferencePanel() {
         bg.addEventListener("click", () => engineAction(act, b.e.url));
         tip(bg, b.rel ? "Resume monitoring — engine will be probed again (may cold-reload)" : "Unload models from VRAM and pause monitoring so host idle-release can fire");
       }
-      if (b.rel) stat(g, 40, y + 44, layout.width - 80, "released — zero atlas traffic; VRAM frees once no client keeps it busy");
-      b.ms.forEach((m, i) => {
-        const my = y + 44 + i * modelH;
-        stat(g, 40, my, layout.width - 80, m.name + " · " + fmtGB(m.sizeBytes) + (m.params ? " · " + m.params : ""));
-        drawFieldPills(g, 40, my + 6, m, layout.width - 80);
-      });
-      if (b.more > 0) stat(g, 40, y + 44 + b.ms.length * modelH, layout.width - 80, "+" + b.more + " more model(s)");
+      if (b.e.kind === "llama-router" && b.e.router && !b.rel) {
+        // router status rows: state + VRAM + pid/port + last-request, with
+        // per-model preload/unload wired to /admin (spec item 4)
+        const rm = b.e.router;
+        stat(g, 40, y + 44, layout.width - 80, `${rm.totalModels} configured · ${rm.loadedModels.length} loaded${rm.vramUsedBytes != null ? " · VRAM in use " + fmtGB(rm.vramUsedBytes) : ""}`);
+        const rrows = rm.models.slice(0, 6);
+        rrows.forEach((m, i) => {
+          const my = y + 62 + i * rowH;
+          const last = m.lastRequestTs ? agoText(m.lastRequestTs) : "never";
+          stat(g, 40, my, layout.width - 260, `${m.id} · ${m.state}${m.vramMb != null ? " · " + m.vramMb + "MB" : ""}${m.pid != null ? " · pid " + m.pid : ""}${m.port != null ? ":" + m.port : ""} · last ${last}`);
+          if (!b.e.url.startsWith("demo://")) {
+            const canUnload = m.state === "loaded" || m.state === "loading";
+            const bw2 = 74, bh2 = 18, bx2 = layout.width - 48 - bw2 - 14, by2 = my - 12;
+            const bg2 = el("rect", { x: bx2, y: by2, width: bw2, height: bh2, rx: 9, class: "eng-btn" }, g);
+            const bt2 = el("text", { x: bx2 + bw2 / 2, y: by2 + 13, "text-anchor": "middle", class: "eng-btn-t" }, g);
+            bt2.textContent = canUnload ? "unload" : "preload";
+            bg2.addEventListener("click", () => routerAdmin(canUnload ? "unload" : "preload", m.id));
+            tip(bg2, canUnload ? `POST /admin/unload?model=${m.id} — stop its backend service` : `POST /admin/preload?model=${m.id} — force-load now`);
+          }
+        });
+        if (rm.models.length > 6) stat(g, 40, y + 62 + rrows.length * rowH, layout.width - 80, "+" + (rm.models.length - 6) + " more model(s)");
+      } else {
+        if (b.rel) stat(g, 40, y + 44, layout.width - 80, "released — zero atlas traffic; VRAM frees once no client keeps it busy");
+        b.ms.forEach((m, i) => {
+          const my = y + 44 + i * modelH;
+          stat(g, 40, my, layout.width - 80, m.name + " · " + fmtGB(m.sizeBytes) + (m.params ? " · " + m.params : ""));
+          drawFieldPills(g, 40, my + 6, m, layout.width - 80);
+        });
+        if (b.more > 0) stat(g, 40, y + 44 + b.ms.length * modelH, layout.width - 80, "+" + b.more + " more model(s)");
+      }
       y += b.h + 12;
     }
   }
@@ -614,7 +678,7 @@ function updateHeader() {
   const model = engine ? engine.models[0].name : "no model";
   const nEng = snap.engines.filter((e) => e.online).length;
   document.getElementById("subtitle").textContent =
-    `${view === "layout" ? "Layout" : "Inference"} · ${phase} phase · ${model}${nEng > 1 ? ` · ${nEng} engines` : ""}${snap.demo ? " · DEMO" : ""} · ${snap.host}`;
+    `${view === "layout" ? "Layout" : "Inference"} · ${phase} phase · ${model}${nEng > 1 ? ` · ${nEng} engines` : ""}${snap.router && snap.router.mode === "fallback" ? " · router-fallback" : ""}${snap.demo ? " · DEMO" : ""} · ${snap.host}`;
   // tok/s badge: visible in BOTH views whenever a rate has been measured
   const badge = document.getElementById("tps-badge");
   if (engine && engine.tokensSec) {
@@ -772,7 +836,7 @@ async function openSettings() {
     relWrap.appendChild(row);
   }
 document.getElementById("set-info").textContent =
-    `bind ${st.bind}:${st.port} · engines: ${(st.engineUrls || []).join(", ") || "—"}`;
+    `bind ${st.bind}:${st.port} · engines: ${(st.engineUrls || []).join(", ") || "—"} · llama-router: ${st.llamaRouter ? st.llamaRouter.url + " (poll " + st.llamaRouter.pollIntervalS + "s)" : "off — direct probing"}${snap && snap.router && snap.router.mode === "fallback" ? " · FALLBACK: router down" : ""}`;
   document.getElementById("set-status").textContent = "";
   document.getElementById("settings-overlay").style.display = "block";
   document.getElementById("settings-panel").style.display = "block";

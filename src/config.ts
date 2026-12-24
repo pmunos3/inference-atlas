@@ -21,6 +21,10 @@ export interface AtlasConfig {
   nodeUrls: string[];
   /** Engine URLs whose monitoring is paused (released from VRAM; no keep-alive polls). */
   releasedUrls: string[];
+  /** llama-router (spec): authoritative router for llama.cpp-backed models.
+   * null (default) = current direct-probe behavior. Env LLAMA_ROUTER_URL wins
+   * over the [llama_router] config section. */
+  llamaRouter: { url: string; pollIntervalS: number } | null;
 }
 
 export const DEFAULT_CONFIG: AtlasConfig = {
@@ -45,6 +49,7 @@ export const DEFAULT_CONFIG: AtlasConfig = {
   bind: "127.0.0.1",
   nodeUrls: [],
   releasedUrls: [],
+  llamaRouter: null, // toggle OFF by default (spec): direct probing unchanged
 };
 
 export function configPath(): string {
@@ -58,12 +63,23 @@ export function configPath(): string {
 export function parseToml(text: string): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   const lines = text.split("\n");
+  // [section] headers nest the keys that follow (e.g. [llama_router]); flat
+  // files parse exactly as before (current stays null).
+  let current: Record<string, unknown> | null = null;
   for (let li = 0; li < lines.length; li++) {
     const rawLine = lines[li];
     const line = rawLine.trim();
     if (line.length === 0 || line.startsWith("#")) continue;
+    const sect = line.match(/^\[([A-Za-z0-9_]+)\]$/);
+    if (sect) {
+      const ex = out[sect[1]];
+      if (ex === null || typeof ex !== "object" || Array.isArray(ex)) out[sect[1]] = {};
+      current = out[sect[1]] as Record<string, unknown>;
+      continue;
+    }
     const eq = line.indexOf("=");
     if (eq < 0) continue;
+    const target = current ?? out;
     const key = line.slice(0, eq).trim();
     let val = line.slice(eq + 1).trim();
     // strip trailing comment (naive but fine for our config)
@@ -80,7 +96,7 @@ export function parseToml(text: string): Record<string, unknown> {
     }
     if (val.startsWith("[") && val.endsWith("]")) {
       const inner = val.slice(1, -1);
-      out[key] =
+      target[key] =
         inner.trim().length === 0
           ? []
           : inner
@@ -88,7 +104,7 @@ export function parseToml(text: string): Record<string, unknown> {
               .map((s) => parseScalar(s))
               .filter((s) => s !== "");
     } else {
-      out[key] = parseScalar(val);
+      target[key] = parseScalar(val);
     }
   }
   return out;
@@ -131,6 +147,22 @@ export function loadConfig(): AtlasConfig {
     if (typeof t.bind === "string" && t.bind.length > 0) cfg.bind = t.bind;
     if (Array.isArray(t.node_urls)) cfg.nodeUrls = (t.node_urls as string[]).map(String);
     if (Array.isArray(t.released_urls)) cfg.releasedUrls = (t.released_urls as string[]).map(String);
+    // llama-router (spec): [llama_router] section, or LLAMA_ROUTER_URL env
+    // (env wins). Unset -> null -> current direct-probe behavior.
+    const lr = t.llama_router;
+    if (lr && typeof lr === "object" && !Array.isArray(lr)) {
+      const o = lr as Record<string, unknown>;
+      if (typeof o.url === "string" && o.url.trim().length > 0) {
+        const poll = typeof o.poll_interval_s === "number" && Number.isFinite(o.poll_interval_s)
+          ? Math.min(300, Math.max(1, Math.round(o.poll_interval_s)))
+          : 5;
+        cfg.llamaRouter = { url: o.url.trim(), pollIntervalS: poll };
+      }
+    }
+    const envRouter = (process.env.LLAMA_ROUTER_URL ?? "").trim();
+    if (envRouter.length > 0) {
+      cfg.llamaRouter = { url: envRouter, pollIntervalS: cfg.llamaRouter?.pollIntervalS ?? 5 };
+    }
   } catch {
     // fall back to defaults on parse errors
   }
@@ -150,12 +182,23 @@ export function saveConfigChanges(changes: Record<string, unknown>): void {
       : Array.isArray(v) ? "[" + v.map((x) => JSON.stringify(String(x))).join(", ") + "]"
       : typeof v === "number" || typeof v === "boolean" ? String(v)
       : JSON.stringify(v);
+  // [section] blocks (e.g. [llama_router]) are preserved verbatim: edits and
+  // appends happen in the top-level head region only, so a new key can never
+  // land inside a section and a section's keys can never be clobbered.
+  const lines = text.split("\n");
+  const firstSection = lines.findIndex((l) => l.trim().startsWith("["));
+  const headLines = firstSection < 0 ? lines : lines.slice(0, firstSection);
+  const tailLines = firstSection < 0 ? [] : lines.slice(firstSection);
+  let head = headLines.join("\n");
   for (const [k, v] of Object.entries(changes)) {
     if (!/^[a-z_]+$/.test(k)) continue;
     const line = `${k} = ${fmt(v)}`;
     const re = new RegExp(`^${k}\\s*=.*$`, "m");
-    if (re.test(text)) text = text.replace(re, line);
-    else text = (text.length === 0 || text.endsWith("\n") ? text : text + "\n") + line + "\n";
+    if (re.test(head)) head = head.replace(re, line);
+    else head = (head.length === 0 || head.endsWith("\n") ? head : head + "\n") + line + "\n";
   }
-  try { writeFileSync(p, text, { mode: 0o600 }); } catch { /* best effort */ }
+  const outText = tailLines.length === 0
+    ? head
+    : (head.length === 0 || head.endsWith("\n") ? head : head + "\n") + tailLines.join("\n");
+  try { writeFileSync(p, outText, { mode: 0o600 }); } catch { /* best effort */ }
 }

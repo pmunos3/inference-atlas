@@ -158,8 +158,8 @@ describe("released-engine identity survives restarts", () => {
       expect(first.length).toBe(1);
       expect(first[0].online).toBe(true);
       expect(existsSync(cacheFile)).toBe(true);
-      const written = JSON.parse(readFileSync(cacheFile, "utf8")) as Record<string, string>;
-      expect(written[m.url]).toBe("ollama");
+      const written = JSON.parse(readFileSync(cacheFile, "utf8")) as Record<string, { kind: string; source: string }>;
+      expect(written[m.url]).toEqual({ kind: "ollama", source: "direct" }); // spec item 5: source stamped
 
       __resetEngineState(); // simulate restart: memory cleared, config restored
       seedReleased([m.url]);

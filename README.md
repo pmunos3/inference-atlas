@@ -69,6 +69,16 @@ mode recolors everything from your live `colors.toml` (gpuwatch-style).
   on the viewed node's engines — on a mirrored node the action is forwarded to
   that node, which owns the engines and the released state. Full procedure: see
   [VRAM release & wake](#vram-release--wake--procedure).
+- **llama-router (optional, off by default):** point `[llama_router]` at a
+  router that fronts socket-activated llama.cpp backends (or set the
+  `LLAMA_ROUTER_URL` env) and atlas treats it as the authoritative source for
+  those models: ONE `GET /status` per `poll_interval_s` replaces per-backend
+  probing, so backend sockets are never hit directly — a direct request would
+  trigger socket activation and defeat the host's idle unload. The router
+  renders as its own engine card (configured/loaded model counts, aggregate
+  VRAM, per-model state with **preload**/**unload** wired to its `/admin`
+  endpoints). If the router goes down, atlas falls back to direct per-backend
+  discovery and logs the fallback in the UI. See [Config](#config).
 - **Degrades gracefully:** missing `dmidecode`, no NVIDIA, no engine, no `lsblk`
   all render placeholders instead of crashing.
 
@@ -90,7 +100,8 @@ bin/test             # bun test tests/
 
 ### Config
 
-`~/.config/inference-atlas/config.toml` (tiny TOML subset, multi-line arrays OK):
+`~/.config/inference-atlas/config.toml` (tiny TOML subset — multi-line arrays
+and `[section]` headers OK):
 
 ```toml
 port = 8790
@@ -107,7 +118,19 @@ node_urls = []                    # other atlas instances to mirror as node tabs
 released_urls = []                 # engines paused from monitoring (release button); see VRAM release above
 bind = "127.0.0.1"               # set to "0.0.0.0" or a tailnet IP to expose the UI
 open = true
+
+[llama_router]                   # optional; unset = direct probing (current behavior)
+url = "http://192.0.2.50:11450"  # example: documentation-range IP, replace with yours
+poll_interval_s = 5              # 1–300; one GET /status per interval, replaces per-backend polls
 ```
+
+The `LLAMA_ROUTER_URL` env var overrides the section's `url` (env wins; the
+section's `poll_interval_s` still applies). While the router is healthy, atlas
+polls only `/status` — the backend sockets it reports (`:11440`/`:11441`/
+`:11436` in a typical setup) are never probed directly, so a released or
+idle-loaded backend stays released. Engine identities persist per discovery
+mode (`engines-cache.json` records `source: "router" | "direct"`), and entries
+from the other mode are invalidated on startup.
 
 ### Hyprland window rule (optional)
 

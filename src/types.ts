@@ -90,7 +90,39 @@ export interface EngineModelInfo {
   layersSource?: string | null;
 }
 
-export type EngineKind = "ollama" | "llamacpp" | "vllm" | "lmstudio";
+// ---- llama-router (spec): router-first discovery for the socket-activated
+// llama.cpp backends. When configured, the router is the authoritative source
+// for llama.cpp-backed models: atlas polls its /status instead of touching
+// backend sockets (a direct hit would trigger socket activation and defeat
+// the idle unload).
+export interface RouterModelStatus {
+  id: string;
+  /** Router-reported state: "loaded" | "loading" | "idle" | "stopped" (unknown tolerated). */
+  state: string;
+  vramMb: number | null;
+  lastRequestTs: number | null;
+  pid: number | null;
+  port: number | null;
+}
+
+export interface RouterCardInfo {
+  url: string;
+  models: RouterModelStatus[];
+  loadedModels: string[];
+  vramUsedBytes: number | null;
+  totalModels: number;
+}
+
+export interface RouterRunState {
+  /** "router" = /status authoritative; "fallback" = router unreachable, direct probing. */
+  mode: "router" | "fallback";
+  url: string;
+  /** Last /status error (set in fallback mode; null while healthy). */
+  error: string | null;
+  ts: number;
+}
+
+export type EngineKind = "ollama" | "llamacpp" | "vllm" | "lmstudio" | "llama-router";
 
 export interface EngineInfo {
   kind: EngineKind;
@@ -100,6 +132,8 @@ export interface EngineInfo {
   tokensSec: number | null;
   phase: string | null;
   error: string | null;
+  /** llama-router contract data; set when kind === "llama-router". */
+  router?: RouterCardInfo | null;
 }
 
 export interface Snapshot {
@@ -111,6 +145,8 @@ export interface Snapshot {
   gpus: GpuInfo[];
   disks: DiskInfo[];
   engines: EngineInfo[];
+  /** llama-router run state: "router" = authoritative, "fallback" = direct probing. */
+  router?: RouterRunState | null;
 }
 
 // ---- Layout engine types (pure geometry, no DOM) ----

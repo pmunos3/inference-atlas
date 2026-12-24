@@ -4,7 +4,8 @@ import { collectCpu } from "./collectors/cpu";
 import { collectMem } from "./collectors/memory";
 import { collectGpus } from "./collectors/gpu";
 import { collectDisks } from "./collectors/storage";
-import { detectEngines, releasedList, seedReleased, setEngineReleased, setProbeInterval, unloadEngine } from "./collectors/engines";
+import { detectEngines, getRouterRun, releasedList, seedReleased, setEngineReleased, setProbeInterval, unloadEngine } from "./collectors/engines";
+import { routerAdminAction } from "./collectors/router";
 import { demoSnapshot } from "./demo";
 import { computeLayout } from "./layout";
 import { loadOmarchyTheme, omarchyPalette } from "./theme";
@@ -35,9 +36,11 @@ export async function collectSnapshot(cfg: AtlasConfig): Promise<Snapshot> {
     collectMem(),
     collectGpus(cfg.gpuDisplayNames),
     collectDisks(cfg.modelDirs),
-    detectEngines(cfg.engineUrls),
+    detectEngines(cfg.engineUrls, cfg.llamaRouter),
   ]);
-  return { ts: Date.now(), host: hostname(), demo: false, cpu, mem, gpus, disks, engines };
+  // getRouterRun() reflects the detectEngines() call that just resolved:
+  // "router" = /status authoritative, "fallback" = router unreachable.
+  return { ts: Date.now(), host: hostname(), demo: false, cpu, mem, gpus, disks, engines, router: getRouterRun() };
 }
 
 // Theme resolution for the UI. "omarchy" and "auto" (when an Omarchy theme is
@@ -114,16 +117,18 @@ export function startServer(cfg: AtlasConfig = loadConfig()): ServerHandles {
     return n;
   };
 
-  // Forward a release/wake action to a mirrored node and pass its JSON
-  // response through untouched, so the buttons work identically on remote views.
-  const forwardAction = async (n: (typeof nodes)[number], pathname: string, target: string) => {
+  // Forward an action (release/wake/router-admin) to a mirrored node and pass
+  // its JSON response through untouched, so the buttons work identically on
+  // remote views. timeoutMs defaults to the quick-action budget; router
+  // preload passes a long one (cold loads take minutes).
+  const forwardAction = async (n: (typeof nodes)[number], pathname: string, body: Record<string, unknown>, timeoutMs = 4000) => {
     try {
       const ctrl = new AbortController();
-      const to = setTimeout(() => ctrl.abort(), 4000);
+      const to = setTimeout(() => ctrl.abort(), timeoutMs);
       const r = await fetch(n.url + pathname, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: target }),
+        body: JSON.stringify(body),
         signal: ctrl.signal,
       });
       clearTimeout(to);
@@ -193,6 +198,7 @@ export function startServer(cfg: AtlasConfig = loadConfig()): ServerHandles {
             port: cfg.port, pollHz: cfg.pollHz, theme: cfg.theme, demo: effectiveDemo(),
             tokenProbeS: cfg.tokenProbeS, engineUrls: cfg.engineUrls, modelDirs: cfg.modelDirs,
             gpuDisplayNames: cfg.gpuDisplayNames, nodeUrls: cfg.nodeUrls, releasedUrls: releasedList(), bind: cfg.bind, open: cfg.open,
+            llamaRouter: cfg.llamaRouter,
           });
         }
         if (req.method === "POST") {
@@ -217,6 +223,28 @@ export function startServer(cfg: AtlasConfig = loadConfig()): ServerHandles {
         }
         return new Response("method not allowed", { status: 405 });
       }
+      // llama-router admin actions (spec item 4): per-model preload/unload
+      // wired to the router's /admin endpoints. Mirrored nodes forward like
+      // release/wake (preload gets a long timeout: cold loads take minutes).
+      if (url.pathname === "/api/router-admin" && req.method === "POST") {
+        const b = (await req.json().catch(() => ({}))) as { action?: string; model?: string; node?: string };
+        const action = String(b.action ?? "");
+        const model = String(b.model ?? "");
+        if (action !== "preload" && action !== "unload") {
+          return Response.json({ ok: false, error: "action must be preload|unload" }, { status: 400 });
+        }
+        if (!model) return Response.json({ ok: false, error: "model required" }, { status: 400 });
+        if (b.node && b.node !== "local") {
+          const n = nodes.find((x) => x.id === b.node);
+          if (!n) return Response.json({ ok: false, error: "unknown node: " + b.node }, { status: 404 });
+          return await forwardAction(n, "/api/router-admin", { action, model }, 95_000);
+        }
+        if (!cfg.llamaRouter) {
+          return Response.json({ ok: false, error: "llama-router not configured ([llama_router] url or LLAMA_ROUTER_URL)" }, { status: 400 });
+        }
+        const res = await routerAdminAction(cfg.llamaRouter.url, action, model, action === "preload" ? 90_000 : 20_000);
+        return Response.json({ ...res, model });
+      }
       if (url.pathname === "/api/release" && req.method === "POST") {
         const b = (await req.json().catch(() => ({}))) as { url?: string; node?: string };
         const target = String(b.url ?? "").replace(/\/+$/, "");
@@ -225,7 +253,7 @@ export function startServer(cfg: AtlasConfig = loadConfig()): ServerHandles {
         if (b.node && b.node !== "local") {
           const n = nodes.find((x) => x.id === b.node);
           if (!n) return Response.json({ ok: false, error: "unknown node: " + b.node }, { status: 404 });
-          return await forwardAction(n, "/api/release", target);
+          return await forwardAction(n, "/api/release", { url: target });
         }
         const eng = (latest?.engines ?? []).find((e) => e.url.replace(/\/+$/, "") === target);
         if (!eng) return Response.json({ ok: false, error: "engine not in snapshot" }, { status: 404 });
@@ -241,7 +269,7 @@ export function startServer(cfg: AtlasConfig = loadConfig()): ServerHandles {
         if (b.node && b.node !== "local") {
           const n = nodes.find((x) => x.id === b.node);
           if (!n) return Response.json({ ok: false, error: "unknown node: " + b.node }, { status: 404 });
-          return await forwardAction(n, "/api/wake", target);
+          return await forwardAction(n, "/api/wake", { url: target });
         }
         setEngineReleased(target, false);
         saveConfigChanges({ released_urls: releasedList() });
