@@ -91,6 +91,14 @@ export interface EngineModelInfo {
   /** Provenance of ctxLen (how the context length was learned). Shown as the
    * ctx pill's tooltip; null when the engine does not report it. */
   ctxSource?: string | null;
+  /** Provenance of quant (GGUF general.file_type, backend report, or
+   * filename tag — in that priority). Shown as the quant pill's tooltip. */
+  quantSource?: string | null;
+  /** MoE total expert count (GGUF *.expert_count); > 1 marks a
+   * mixture-of-experts model. Null for dense models / when unknown. */
+  moeExperts?: number | null;
+  /** MoE experts active per token (GGUF *.expert_used_count). */
+  moeActive?: number | null;
 }
 
 // ---- llama-router (spec): router-first discovery for the socket-activated

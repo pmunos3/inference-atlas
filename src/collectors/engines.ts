@@ -54,7 +54,7 @@ function mb(n: number): number {
 
 const SMI_TTL_MS = 4000;
 const PROC_TTL_MS = 3000;
-const GGUF_HEAD_BYTES = 16 * 1024 * 1024; // metadata (incl. block_count) precedes tokenizer arrays; bounded read
+const GGUF_HEAD_BYTES = 32 * 1024 * 1024; // bounded head read: block_count sits in the first KVs, but general.file_type is written AFTER the tokenizer arrays (~11MB for a 248K-vocab model) — 32MB covers larger vocabs; the walker returns partial results beyond the cut
 
 /** Parse `nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader,nounits`
  * output into per-pid VRAM bytes. A pid spans one row per GPU it uses
@@ -144,9 +144,10 @@ export function parseCtxFromCmdline(cmdline: string): number | null {
 }
 
 /** Quant tag from a GGUF filename ("…-Q4_K_M.gguf" → "Q4_K_M"); null when the
- * name carries none (e.g. "…-Mix-33G.gguf"). Filename-only by design: the
- * GGUF file_type enum shifts between llama.cpp versions and a wrong label is
- * worse than an em-dash. */
+ * name carries none (e.g. "…-Mix-33G.gguf"). FALLBACK only: the GGUF
+ * general.file_type metadata (see quantFromFileType) is authoritative when
+ * the file carries it — the filename is a human convention, the metadata is
+ * what the loader itself uses. */
 export function quantFromFileName(modelPath: string): string | null {
   const base = modelPath.split("/").pop() ?? "";
   const m = base.match(/-(Q\d+(?:_[A-Za-z0-9]+)*)\.gguf$/i);
@@ -193,16 +194,54 @@ export function isBlockCountKey(key: string): boolean {
   );
 }
 
-/** Minimal GGUF v2/v3 metadata walker: returns the first *.block_count /
- * *.layer_count value found in `head` (a prefix of the model file), or
- * null. Pure and bounded: every read is length-checked, so a truncated or
- * hostile buffer can never throw or run away. */
-export function parseGgufBlockCount(head: Buffer): number | null {
+/** What the bounded GGUF head read can tell us about a model file. Every
+ * field degrades to null independently (a truncated head may still yield
+ * block_count but miss a file_type written after huge tokenizer arrays). */
+export interface GgufMeta {
+  blockCount: number | null;
+  fileType: number | null; // general.file_type — the llama_ftype enum value
+  arch: string | null; // general.architecture
+  expertCount: number | null; // *.expert_count — MoE total experts (>1 ⇒ MoE)
+  expertUsedCount: number | null; // *.expert_used_count — experts active per token
+}
+
+/** llama_ftype enum → display label. Values 0-42 per llama.h (2026-12): the
+ * enum GROWS between versions (38+ are recent additions), so unknown or
+ * out-of-range values — including the in-memory-only LLAMA_FTYPE_GUESSED
+ * flag (1024) — map to null rather than risk a wrong label. Gaps (4-6,
+ * 33-35) are removed slots a current quantizer never emits. */
+const FTYPE_LABELS: Record<number, string> = {
+  0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1",
+  7: "Q8_0", 8: "Q5_0", 9: "Q5_1",
+  10: "Q2_K", 11: "Q3_K_S", 12: "Q3_K_M", 13: "Q3_K_L",
+  14: "Q4_K_S", 15: "Q4_K_M", 16: "Q5_K_S", 17: "Q5_K_M", 18: "Q6_K",
+  19: "IQ2_XXS", 20: "IQ2_XS", 21: "Q2_K_S", 22: "IQ3_XS", 23: "IQ3_XXS",
+  24: "IQ1_S", 25: "IQ4_NL", 26: "IQ3_S", 27: "IQ3_M", 28: "IQ2_S",
+  29: "IQ2_M", 30: "IQ4_XS", 31: "IQ1_M", 32: "BF16",
+  36: "TQ1_0", 37: "TQ2_0", 38: "MXFP4_MOE", 39: "NVFP4", 40: "Q1_0",
+  41: "Q2_0", 42: "F8_E4M3",
+};
+
+/** Map a GGUF general.file_type value to its quant label; null for values
+ * outside the known enum (version drift degrades to an em-dash, never a
+ * wrong label). */
+export function quantFromFileType(fileType: number | null): string | null {
+  return fileType != null && FTYPE_LABELS[fileType] != null ? FTYPE_LABELS[fileType] : null;
+}
+
+/** Minimal GGUF v2/v3 metadata walker: scans the KV section of `head` (a
+ * prefix of the model file) and collects block_count, general.file_type,
+ * general.architecture and the MoE expert counts. Pure and bounded: every
+ * read is length-checked, so a truncated or hostile buffer can never throw
+ * or run away — a truncated head yields PARTIAL results (whatever was
+ * scanned before the cut), never an exception. */
+export function parseGgufMeta(head: Buffer): GgufMeta | null {
   if (head.length < 24 || head.readUInt32LE(0) !== 0x46554747) return null; // "GGUF" magic
   const version = head.readUInt32LE(4);
   if (version !== 2 && version !== 3) return null;
   const kvCount = Number(head.readBigUInt64LE(16));
   const TSIZE: Record<number, number> = { 0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8 };
+  const meta: GgufMeta = { blockCount: null, fileType: null, arch: null, expertCount: null, expertUsedCount: null };
   let off = 24;
   const rdStr = (): string | null => {
     if (off + 8 > head.length) return null;
@@ -215,42 +254,57 @@ export function parseGgufBlockCount(head: Buffer): number | null {
   };
   for (let i = 0; i < kvCount; i++) {
     const key = rdStr();
-    if (key === null || off + 4 > head.length) return null;
+    if (key === null || off + 4 > head.length) break; // truncated head → partial results
     const vt = head.readUInt32LE(off);
     off += 4;
     if (vt === 8) {
-      if (rdStr() === null) return null; // string value
+      const s = rdStr(); // string value — general.architecture lives here
+      if (s === null) break;
+      if (meta.arch === null && key === "general.architecture") meta.arch = s;
     } else if (vt === 9) {
-      // array: element type + count + elements (skip; may be huge)
-      if (off + 12 > head.length) return null;
+      // array: element type + count + elements (skip; may be huge — vocab)
+      if (off + 12 > head.length) break;
       const et = head.readUInt32LE(off);
       off += 4;
       const cnt = Number(head.readBigUInt64LE(off));
       off += 8;
       if (et === 8) {
-        for (let j = 0; j < cnt; j++) if (rdStr() === null) return null;
+        for (let j = 0; j < cnt; j++)
+          if (rdStr() === null) { off = head.length; break; }
       } else {
         const sz = TSIZE[et];
-        if (!sz || cnt > (head.length - off) / sz) return null;
+        if (!sz || cnt > (head.length - off) / sz) { off = head.length; break; }
         off += cnt * sz;
       }
     } else if (vt === 4 || vt === 5) {
-      // uint32 / int32 — where block_count lives
+      // uint32 / int32 — where block_count, file_type and expert counts live
+      if (off + 4 > head.length) break;
       const v = head.readUInt32LE(off);
       off += 4;
-      if (isBlockCountKey(key)) return v >>> 0;
+      if (meta.blockCount === null && isBlockCountKey(key)) meta.blockCount = v >>> 0;
+      else if (meta.fileType === null && key === "general.file_type") meta.fileType = v >>> 0;
+      else if (meta.expertCount === null && key.endsWith(".expert_count")) meta.expertCount = v >>> 0;
+      else if (meta.expertUsedCount === null && key.endsWith(".expert_used_count")) meta.expertUsedCount = v >>> 0;
     } else {
       const sz = TSIZE[vt];
-      if (!sz || off + sz > head.length) return null;
+      if (!sz || off + sz > head.length) break;
       off += sz;
     }
   }
-  return null;
+  return meta;
 }
 
-const ggufCache = new Map<string, number | null>();
+/** Back-compat projection: the first block_count in the head, or null. */
+export function parseGgufBlockCount(head: Buffer): number | null {
+  return parseGgufMeta(head)?.blockCount ?? null;
+}
 
-async function ggufBlockCount(modelPath: string): Promise<number | null> {
+const ggufCache = new Map<string, GgufMeta | null>();
+
+/** Read + parse the GGUF head of a model file (cached by path|mtime|size —
+ * the 1Hz UI poll never pays for a file read twice). Null when the file is
+ * missing/unreadable or not a GGUF v2/v3. */
+async function ggufMetaFor(modelPath: string): Promise<GgufMeta | null> {
   try {
     const { stat, open } = await import("node:fs/promises");
     const st = await stat(modelPath);
@@ -260,10 +314,10 @@ async function ggufBlockCount(modelPath: string): Promise<number | null> {
     try {
       const buf = Buffer.alloc(Math.min(st.size, GGUF_HEAD_BYTES));
       await fd.read(buf, 0, buf.length, 0);
-      const n = parseGgufBlockCount(buf);
+      const meta = parseGgufMeta(buf);
       if (ggufCache.size >= 32) ggufCache.delete(ggufCache.keys().next().value!); // bounded
-      ggufCache.set(ck, n);
-      return n;
+      ggufCache.set(ck, meta);
+      return meta;
     } finally {
       await fd.close();
     }
@@ -303,7 +357,8 @@ export function pickBlockCount(modelInfo: Record<string, number>): number | null
 //     assigns per pid instead of summing, so a --tensor-split 1,1,1 model on
 //     3× 3060 reports one GPU's share). smiVramByPid() sums every row for the
 //     pid across GPUs — the engine's real footprint.
-//   · model_file → sizeBytes (block bar) + quant tag from the filename.
+//   · model_file → sizeBytes (block bar) + quant from GGUF general.file_type
+//     (filename tag as fallback) + MoE expert counts from the same head read.
 //   · backend cmdline (--n-gpu-layers, --ctx-size) via the pid — read from
 //     /proc, NOT a backend socket probe, so the /status-only polling rule
 //     (no socket activation, no idle-unload defeat) still holds.
@@ -316,7 +371,7 @@ export interface RouterAugDeps {
   smiVramByPid?: () => Promise<Map<number, number>>;
   readCmdline?: (pid: number) => Promise<string | null>;
   statSize?: (path: string) => number | null;
-  ggufBlocks?: (modelPath: string) => Promise<number | null>;
+  ggufMeta?: (modelPath: string) => Promise<GgufMeta | null>;
 }
 
 export async function augmentRouterEngine(
@@ -328,7 +383,7 @@ export async function augmentRouterEngine(
   const smi = deps.smiVramByPid ?? smiVramByPid;
   const readCmdline = deps.readCmdline ?? readProcCmdline;
   const statSize = deps.statSize ?? statFileSize;
-  const ggufBlocks = deps.ggufBlocks ?? ggufBlockCount;
+  const ggufMeta = deps.ggufMeta ?? ggufMetaFor;
 
   let measuredAny = false;
   let usedBytes = 0;
@@ -359,16 +414,31 @@ export async function augmentRouterEngine(
       }
     }
 
-    // 2. model file: size (block bar) + quant tag (filename)
+    // 2. model file: size (block bar) + quant from GGUF metadata (filename
+    //    as fallback) + MoE expert counts
     const rawFile = entry.modelFile ?? null;
     const filePath = rawFile ? resolveModelFilePath(rawFile) : null;
     let blockCount: number | null = null;
     if (filePath) {
       const size = statSize(filePath);
       if (size != null) mm.sizeBytes = size;
-      const quant = quantFromFileName(filePath);
-      if (quant) mm.quant = quant;
-      blockCount = await ggufBlocks(filePath);
+      const meta = await ggufMeta(filePath);
+      // file_type is what the loader itself uses — authoritative over the
+      // filename convention; a misnamed file gets its true label.
+      const ftQuant = quantFromFileType(meta?.fileType ?? null);
+      const fileQuant = quantFromFileName(filePath);
+      if (ftQuant != null) {
+        mm.quant = ftQuant;
+        mm.quantSource = `GGUF general.file_type=${meta!.fileType}${meta?.arch ? ` (arch ${meta.arch})` : ""}`;
+      } else if (fileQuant != null) {
+        mm.quant = fileQuant;
+        mm.quantSource = "filename Q-tag (GGUF metadata silent)";
+      }
+      if (meta?.expertCount != null && meta.expertCount > 1) {
+        mm.moeExperts = meta.expertCount;
+        mm.moeActive = meta.expertUsedCount;
+      }
+      blockCount = meta?.blockCount ?? null;
     }
 
     // 3. backend cmdline via the pid: layer split + context size
@@ -752,6 +822,9 @@ async function probeLlamaCpp(base: string): Promise<EngineInfo | null> {
     } catch {
       // path may be on another host or unreadable
     }
+    // GGUF head (cached): block_count for the layer split, file_type as the
+    // quant fallback, expert counts for the MoE badge.
+    const meta = await ggufMetaFor(String(modelPath));
     // Resource attribution: /props in current builds reports neither VRAM
     // nor n_gpu_layers, so find the local serving process (model path in
     // cmdline — works through socket-activation proxies), sum its nvidia-smi
@@ -762,6 +835,27 @@ async function probeLlamaCpp(base: string): Promise<EngineInfo | null> {
     let layersGpu: number | null = typeof props.n_gpu_layers === "number" ? props.n_gpu_layers : null;
     let layersCpu: number | null = null;
     let layersSource: string | null = null;
+    // quant: the server's own ftype report is authoritative; numeric values
+    // map through the llama_ftype table, strings pass through. The GGUF
+    // general.file_type is the fallback when /props is silent.
+    let quant: string | null = null;
+    let quantSource: string | null = null;
+    if (props.model_ftype != null) {
+      if (typeof props.model_ftype === "number") {
+        quant = quantFromFileType(props.model_ftype);
+        if (quant != null) quantSource = `llama.cpp /props model_ftype=${props.model_ftype}`;
+      } else {
+        quant = String(props.model_ftype);
+        quantSource = "llama.cpp /props model_ftype";
+      }
+    }
+    if (quant == null && meta != null) {
+      const q = quantFromFileType(meta.fileType);
+      if (q != null) {
+        quant = q;
+        quantSource = `GGUF general.file_type=${meta.fileType}`;
+      }
+    }
     const proc = await findProcessByModelPath(String(modelPath));
     if (proc) {
       const smi = await smiVramByPid();
@@ -771,7 +865,7 @@ async function probeLlamaCpp(base: string): Promise<EngineInfo | null> {
         vramSource = `nvidia-smi process memory (pid ${proc.pid}, summed across GPUs)`;
       }
       const ngl = parseNglFromCmdline(proc.cmdline);
-      const blockCount = await ggufBlockCount(String(modelPath));
+      const blockCount = meta?.blockCount ?? null;
       if (ngl !== null && blockCount !== null) {
         layersGpu = Math.min(ngl, blockCount);
         layersCpu = Math.max(0, blockCount - layersGpu);
@@ -786,7 +880,10 @@ async function probeLlamaCpp(base: string): Promise<EngineInfo | null> {
       sizeBytes,
       vramBytes,
       vramSource,
-      quant: props.model_ftype ? String(props.model_ftype).replace(/^Q/, "Q") : null,
+      quant,
+      quantSource,
+      moeExperts: meta?.expertCount != null && meta.expertCount > 1 ? meta.expertCount : null,
+      moeActive: meta?.expertCount != null && meta.expertCount > 1 ? meta.expertUsedCount : null,
       params: props.model_alias ? String(props.model_alias) : null,
       ctxLen: props.default_generation_settings?.n_ctx ?? props.n_ctx ?? null, // n_ctx is nested under dgs in current builds
       layersGpu,

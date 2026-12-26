@@ -560,7 +560,12 @@ function toast(msg) {
 // became the router status card in v0.6.0).
 function drawFieldPills(g, x, y, m, maxW) {
   const fields = [
-    ["quant", m.quant ?? "—", m.quant == null ? "quantization not reported for this model" : null],
+    ["quant", m.quant ?? "—", m.quant == null ? "quantization not reported for this model" : (m.quantSource ?? null)],
+    // MoE badge only for real mixture-of-experts models (>1 expert); the
+    // tooltip carries the GGUF provenance (2026-12-26 content-derived quant).
+    ...(m.moeExperts != null && m.moeExperts > 1
+      ? [["moe", `${m.moeExperts}/${m.moeActive ?? "?"}`, `mixture-of-experts — ${m.moeExperts} experts, ${m.moeActive ?? "?"} active per token (GGUF *.expert_count / *.expert_used_count)`]]
+      : []),
     ["ctx", m.ctxLen != null ? String(m.ctxLen) : "—", m.ctxLen != null ? (m.ctxSource ?? null) : "engine does not report context length"],
     ["vram", fmtGB(m.vramBytes), m.vramSource ?? (m.vramBytes == null ? "engine does not report VRAM for this model" : null)],
     ["gpu/cpu", (m.layersGpu ?? "?") + "/" + (m.layersCpu ?? "?"), m.layersSource ?? (m.layersGpu == null ? "layer split unknown — engine does not report it" : null)],

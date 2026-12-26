@@ -5,6 +5,8 @@ import {
   parseNglFromCmdline,
   parseCtxFromCmdline,
   parseGgufBlockCount,
+  parseGgufMeta,
+  quantFromFileType,
   deriveOllamaLayers,
   pickBlockCount,
   isBlockCountKey,
@@ -156,7 +158,7 @@ test("augmentRouterEngine: measured cross-GPU VRAM + file quant + cmdline ctx/la
     readCmdline: async (pid) =>
       pid === 42 ? "llama-server --model /mnt/data/Model-Q4_K_M.gguf --n-gpu-layers 999 --ctx-size 131072 --tensor-split 1,1,1" : null,
     statSize: () => 33000000000,
-    ggufBlocks: async () => 48,
+    ggufMeta: async () => ({ blockCount: 48, fileType: null, arch: null, expertCount: null, expertUsedCount: null }),
   });
   const m1 = eng.models.find((m) => m.name === "m1")!;
   // the b550 bug: the contract said 7592MB (one 3060); measurement sums all three
@@ -164,6 +166,7 @@ test("augmentRouterEngine: measured cross-GPU VRAM + file quant + cmdline ctx/la
   expect(m1.vramSource).toContain("summed across GPUs");
   expect(m1.sizeBytes).toBe(33000000000);
   expect(m1.quant).toBe("Q4_K_M");
+  expect(m1.quantSource).toContain("filename"); // metadata silent → filename fallback
   expect(m1.ctxLen).toBe(131072);
   expect(m1.ctxSource).toContain("--ctx-size");
   expect(m1.layersGpu).toBe(48); // ngl 999 clamped to 48 GGUF blocks
@@ -182,12 +185,87 @@ test("augmentRouterEngine: degrades to contract vram_mb when sources are silent"
     smiVramByPid: async () => new Map(),
     readCmdline: async () => null,
     statSize: () => null,
-    ggufBlocks: async () => null,
+    ggufMeta: async () => null,
   });
   expect(eng.models[0].vramBytes).toBe(7592 * 1024 * 1024); // contract fallback intact
   expect(eng.router?.vramUsedBytes).toBe(7592 * 1024 * 1024);
   expect(eng.models[0].quant).toBeNull();
   expect(eng.models[0].ctxLen).toBeNull();
+});
+
+test("parseGgufMeta: file_type, arch and MoE expert counts from synthetic GGUF", () => {
+  const putStr = (s: string) => {
+    const b = Buffer.from(s, "utf8");
+    const h = Buffer.alloc(8);
+    h.writeBigUInt64LE(BigInt(b.length));
+    return Buffer.concat([h, b]);
+  };
+  const putU32 = (v: number) => {
+    const b = Buffer.alloc(4);
+    b.writeUInt32LE(v);
+    return b;
+  };
+  const kv = (key: string, vt: number, val: Buffer) => Buffer.concat([putStr(key), putU32(vt), val]);
+  const hdr = Buffer.alloc(24);
+  hdr.writeUInt32LE(0x46554747, 0); // "GGUF"
+  hdr.writeUInt32LE(3, 4);
+  hdr.writeBigUInt64LE(0n, 8); // tensor_count
+  hdr.writeBigUInt64LE(5n, 16); // kv_count
+  // layout mirrors a real quantized file: file_type is written AFTER the
+  // tokenizer arrays, so a truncated head must keep the early KVs and drop
+  // the late ones — partial results, never a throw.
+  const buf = Buffer.concat([
+    hdr,
+    kv("general.architecture", 8, putStr("qwen4exp")),
+    kv("qwen4exp.block_count", 4, putU32(41)),
+    kv("qwen4exp.expert_count", 4, putU32(256)),
+    kv("qwen4exp.expert_used_count", 4, putU32(8)),
+    kv("general.file_type", 4, putU32(15)),
+  ]);
+  const meta = parseGgufMeta(buf)!;
+  expect(meta.arch).toBe("qwen4exp");
+  expect(meta.blockCount).toBe(41);
+  expect(meta.fileType).toBe(15);
+  expect(meta.expertCount).toBe(256);
+  expect(meta.expertUsedCount).toBe(8);
+  // cut right after the block_count KV: hdr 24 + arch KV (8+20+4+8+8=48)
+  // + block_count KV (8+20+4+4=36) = 108 by construction
+  const cut = parseGgufMeta(buf.subarray(0, 108))!;
+  expect(cut.blockCount).toBe(41);
+  expect(cut.fileType).toBeNull();
+  expect(cut.expertCount).toBeNull();
+});
+
+test("quantFromFileType: llama_ftype enum → label; drift/guessed → null", () => {
+  expect(quantFromFileType(15)).toBe("Q4_K_M");
+  expect(quantFromFileType(2)).toBe("Q4_0");
+  expect(quantFromFileType(38)).toBe("MXFP4_MOE");
+  expect(quantFromFileType(0)).toBe("F32");
+  expect(quantFromFileType(32)).toBe("BF16");
+  expect(quantFromFileType(4)).toBeNull(); // removed slot
+  expect(quantFromFileType(43)).toBeNull(); // beyond the current enum
+  expect(quantFromFileType(1024)).toBeNull(); // LLAMA_FTYPE_GUESSED — in-memory only
+  expect(quantFromFileType(null)).toBeNull();
+});
+
+test("augmentRouterEngine: GGUF file_type beats filename; MoE counts ride along", async () => {
+  const entries = parseRouterStatus({
+    models: {
+      q: { state: "loaded", vram_mb: 7592, pid: 42, port: 11441, model_file: "/mnt/data/Qwen4-35B-A3B-abliterated-Mix-33G.gguf" },
+    },
+  });
+  const eng = routerEngineFromStatus("http://router.test:11450", entries);
+  await augmentRouterEngine(eng, {
+    smiVramByPid: async () => new Map([[42, 23012 * 1024 * 1024]]),
+    readCmdline: async () => null,
+    statSize: () => 33102024960,
+    ggufMeta: async () => ({ blockCount: 41, fileType: 15, arch: "qwen4exp", expertCount: 256, expertUsedCount: 8 }),
+  });
+  const m = eng.models.find((x) => x.name === "q")!;
+  expect(m.quant).toBe("Q4_K_M"); // filename carries no Q-tag; the metadata does
+  expect(m.quantSource).toContain("general.file_type=15");
+  expect(m.moeExperts).toBe(256);
+  expect(m.moeActive).toBe(8);
 });
 
 test("idle engine drops stale tok/s after model release (b550 annotation)", async () => {
