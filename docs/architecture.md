@@ -50,7 +50,7 @@ src/
                   /api/settings, /api/nodes (+ ?node= mirror proxy), /api/release,
                   /api/wake (both forward to the owning node when targeted)
   ui.html         self-contained UI (Claude design language, SVG scene, animation)
-  layout.ts       pure geometry: cards + bus traces from a snapshot (unit-tested)
+  layout.ts       pure geometry: cards + TX/RX bus-trace pairs from a snapshot (unit-tested)
   demo.ts         simulation mode (spec's placeholder RTX 4090 / Ryzen 9 7950X)
   types.ts        Snapshot data model
   collectors/

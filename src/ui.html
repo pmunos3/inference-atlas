@@ -257,29 +257,44 @@ function render() {
 
 function drawTraces() {
   const g = el("g", {}, svg);
+  // wires arrive as TX/RX pairs sharing a link id: draw both, one label pill
+  // per link (centered between the pair), particles flowing ONE way per wire.
+  const byLink = new Map();
   for (const t of layout.traces) {
-    const col = traceColor(t.color);
-    const p = el("path", { d: t.d, class: "trace" + (t.active ? "" : " idle"), stroke: col }, g);
-    // label pill at the path midpoint: readable on any theme
-    const mid = p.getPointAtLength(p.getTotalLength() / 2);
-    const lw = t.label.length * 6.6 + 14;
+    if (!byLink.has(t.link)) byLink.set(t.link, []);
+    byLink.get(t.link).push(t);
+  }
+  for (const pair of byLink.values()) {
+    const t0 = pair[0];
+    const wires = [];
+    for (const t of pair) {
+      const col = traceColor(t.color);
+      const p = el("path", { d: t.d, class: "trace" + (t.active ? "" : " idle"), stroke: col }, g);
+      const arrow = t.dir === "tx" ? "→" : "←";
+      tip(p, `${t.label} · ${t.dir.toUpperCase()}\n${t.from} ${arrow} ${t.to}\nstate: ${t.active ? "active" : "idle"}`);
+      wires.push({ t, p });
+    }
+    // label pill at the pair midpoint: readable on any theme
+    const mids = wires.map((w) => w.p.getPointAtLength(w.p.getTotalLength() / 2));
+    const mid = {
+      x: mids.reduce((s, m) => s + m.x, 0) / mids.length,
+      y: mids.reduce((s, m) => s + m.y, 0) / mids.length,
+    };
+    const lw = t0.label.length * 6.6 + 14;
     el("rect", { x: mid.x - lw / 2, y: mid.y - 9.5, width: lw, height: 19, rx: 9.5,
       fill: "var(--card)", stroke: "var(--border)", "stroke-width": 1 }, g);
-    el("text", { x: mid.x, y: mid.y + 4, "text-anchor": "middle", class: "trace-label" }, g).textContent = t.label;
-    if (t.active) {
-      // buses are full-duplex: particles flow BOTH ways along the path (half
-      // forward, half reverse) so no trace reads as one-directional.
-      const n = Math.max(2, Math.round(t.speed * 6));
-      const nF = Math.ceil(n / 2);
+    el("text", { x: mid.x, y: mid.y + 4, "text-anchor": "middle", class: "trace-label" }, g).textContent = t0.label;
+    // particles after the pill so dots ride over it (matches prior look);
+    // each wire's dots flow in that wire's direction only.
+    for (const { t, p } of wires) {
+      if (!t.active) continue;
+      const n = Math.max(1, Math.round(t.speed * 3));
+      const dir = t.dir === "tx" ? 1 : -1;
       for (let i = 0; i < n; i++) {
-        const fwd = i < nF;
-        const cnt = fwd ? nF : n - nF;
-        const idx = fwd ? i : i - nF;
-        const dot = el("circle", { r: 3.25, fill: col, opacity: 0.95 }, g);
-        particles.push({ node: dot, path: p, len: p.getTotalLength(), t: cnt > 0 ? (idx + 0.5) / cnt : 0, dir: fwd ? 1 : -1, speed: 0.15 + t.speed * 0.5 });
+        const dot = el("circle", { r: 3.25, fill: traceColor(t.color), opacity: 0.95 }, g);
+        particles.push({ node: dot, path: p, len: p.getTotalLength(), t: (i + 0.5) / n, dir, speed: 0.15 + t.speed * 0.5 });
       }
     }
-    tip(p, `${t.label}\n${t.from} ⇄ ${t.to}\nstate: ${t.active ? "active" : "idle"}`);
   }
 }
 

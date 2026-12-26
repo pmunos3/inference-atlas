@@ -21,9 +21,12 @@ mode recolors everything from your live `colors.toml` (gpuwatch-style).
   your monitors (detected via `display_active`, display-class names, or
   `gpu_display_names`), and **one card + one dedicated bus lane per disk**
   (capacity, used, live MB/s, `holds model` tag; idle drives dimmed).
-  Bus traces (PCIe, DDR) animate with dash-flow whose speed matches measured
-  transfer; idle traces are dim and solid. Every link carries a rounded label
-  pill at its midpoint so it stays readable. Cards and the canvas are sized to
+  Bus traces (PCIe, DDR, disk lanes) are drawn as **TX/RX wire pairs** — two
+  parallel traces per link with particles flowing one way per wire (tx =
+  from→to, rx = to→from); disk lanes light and speed up per direction from
+  measured read/write MB/s. Dash-flow speed matches measured transfer; idle
+  wires are dim and solid. Each link carries one rounded label pill so it
+  stays readable. Cards and the canvas are sized to
   their content — more GPUs or disks makes the board grow, not scroll awkwardly.
 - **View 2 — Inference:** every online engine gets its own listing (separate
   cards: phase, tok/s, model rows), model block bar (segmented,

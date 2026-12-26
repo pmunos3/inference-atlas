@@ -31,6 +31,55 @@ const DIMM_TILE_H = 68; // DIMM tile height — doubled from 34 (cosmetic adjust
 const MEM_DIMM_ZONE = DIMM_TILE_H + 60; // tiles + label/bar/stat/slack below them
 const MEM_STAT_ZONE = 48; // label + bar + stat + slack when there are no DIMM tiles
 
+const TRACE_OFFSET = 5; // perpendicular separation of a link's TX/RX wire pair (px)
+
+// Miter-offset an "M x y L x y ..." polyline sideways by `off` px (sign picks
+// the side). Corners get a true miter join; near-reversals fall back to the
+// segment normal so the offset can never spike. Pure string->string geometry.
+function offsetPath(d: string, off: number): string {
+  const nums = d.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
+  const pts: [number, number][] = [];
+  for (let i = 0; i + 1 < nums.length; i += 2) {
+    const p: [number, number] = [nums[i], nums[i + 1]];
+    const last = pts[pts.length - 1];
+    if (!last || last[0] !== p[0] || last[1] !== p[1]) pts.push(p);
+  }
+  if (pts.length < 2) return d;
+  const normal = (a: [number, number], b: [number, number]): [number, number] => {
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const len = Math.hypot(dx, dy);
+    return len === 0 ? [0, 0] : [-dy / len, dx / len];
+  };
+  const r1 = (v: number) => Math.round(v * 10) / 10;
+  const out = pts.map((p, i) => {
+    if (i === 0 || i === pts.length - 1) {
+      const j = i === 0 ? 0 : pts.length - 2;
+      const [nx, ny] = normal(pts[j], pts[j + 1]);
+      return [r1(p[0] + nx * off), r1(p[1] + ny * off)];
+    }
+    const [ax, ay] = normal(pts[i - 1], pts[i]);
+    const [bx, by] = normal(pts[i], pts[i + 1]);
+    const denom = 1 + (ax * bx + ay * by);
+    if (denom < 0.2) return [r1(p[0] + ax * off), r1(p[1] + ay * off)]; // ~180° reversal: bevel, no spike
+    return [r1(p[0] + (off * (ax + bx)) / denom), r1(p[1] + (off * (ay + by)) / denom)];
+  });
+  return out.map((p, i) => `${i === 0 ? "M" : "L"} ${p[0]} ${p[1]}`).join(" ");
+}
+
+// One bus link = two parallel wires: tx carries from→to traffic, rx the
+// reverse. Per-direction activity lets disk lanes light up independently for
+// reads vs writes; links with only aggregate telemetry pass the same state twice.
+function tracePair(
+  link: string, from: string, to: string, label: string, baseD: string, color: string,
+  tx: { active: boolean; speed: number },
+  rx: { active: boolean; speed: number },
+): TraceLayout[] {
+  return [
+    { id: `${link}-tx`, link, dir: "tx", from, to, label, d: offsetPath(baseD, TRACE_OFFSET), active: tx.active, color, speed: tx.speed },
+    { id: `${link}-rx`, link, dir: "rx", from, to, label, d: offsetPath(baseD, -TRACE_OFFSET), active: rx.active, color, speed: rx.speed },
+  ];
+}
+
 function roleOf(g: GpuInfo): "inference" | "display" {
   return g.role ?? gpuRole(g.name, g.displayActive ?? null);
 }
@@ -113,7 +162,7 @@ export function computeLayout(snap: Snapshot): Layout {
     cards.push({ id: "disk-0", kind: "disk", x: PAD, y: botY, w: innerW, h: DISK_ROW_H, ref: -1 });
   }
 
-  // --- traces ----------------------------------------------------------------
+  // --- traces: one TX/RX wire pair per link --------------------------------
   const cpuCard = cards.find((c) => c.id === "cpu")!;
   const memCard = cards.find((c) => c.id === "mem")!;
   const midY = topY + topH / 2;
@@ -122,16 +171,10 @@ export function computeLayout(snap: Snapshot): Layout {
     const poolCard = cards.find((c) => c.id === "gpu-pool")!;
     const maxUtil = Math.max(0, ...infer.map((g) => g.utilPct ?? 0));
     const width = (infer[0] ?? snap.gpus[0])?.pcieWidth ?? null;
-    traces.push({
-      id: "trace-pcie-gpu",
-      from: "gpu-pool",
-      to: "cpu",
-      label: `PCIe${width ? ` x${width}` : ""}`,
-      d: `M ${poolCard.x + poolCard.w} ${midY} L ${cpuX} ${midY}`,
-      active: maxUtil > 0,
-      color: "#D97757",
-      speed: Math.min(1, maxUtil / 100 + 0.15),
-    });
+    // aggregate util only — both directions share the same activity
+    const act = { active: maxUtil > 0, speed: Math.min(1, maxUtil / 100 + 0.15) };
+    traces.push(...tracePair("trace-pcie-gpu", "gpu-pool", "cpu", `PCIe${width ? ` x${width}` : ""}`,
+      `M ${poolCard.x + poolCard.w} ${midY} L ${cpuX} ${midY}`, "#D97757", act, act));
   }
   if (disp.length > 0) {
     // back trace: display GPU card <-> CPU. Routed through the bus channel
@@ -141,27 +184,17 @@ export function computeLayout(snap: Snapshot): Layout {
     const startY = dispCard.y + Math.round(dispCard.h / 2);
     const chX = cpuCard.x - 30;
     const entryY = Math.min(cpuCard.y + cpuCard.h - 10, Math.round(midY + cpuCard.h * 0.22));
-    traces.push({
-      id: "trace-pcie-display",
-      from: "gpu-display",
-      to: "cpu",
-      label: "PCIe",
-      d: `M ${startX} ${startY} L ${chX} ${startY} L ${chX} ${entryY} L ${cpuCard.x} ${entryY}`,
-      active: (disp[0]?.utilPct ?? 0) > 0,
-      color: "#8A8578",
-      speed: Math.min(1, (disp[0]?.utilPct ?? 0) / 100 + 0.15),
-    });
+    const util = disp[0]?.utilPct ?? 0;
+    const act = { active: util > 0, speed: Math.min(1, util / 100 + 0.15) };
+    traces.push(...tracePair("trace-pcie-display", "gpu-display", "cpu", "PCIe",
+      `M ${startX} ${startY} L ${chX} ${startY} L ${chX} ${entryY} L ${cpuCard.x} ${entryY}`, "#8A8578", act, act));
   }
-  traces.push({
-    id: "trace-ddr",
-    from: "cpu",
-    to: "mem",
-    label: "DDR",
-    d: `M ${cpuX + cpuCard.w} ${midY} L ${memCard.x} ${midY}`,
-    active: (snap.cpu?.loadPct ?? 0) > 5,
-    color: "#C9A87C",
-    speed: Math.min(1, (snap.cpu?.loadPct ?? 0) / 100 + 0.1),
-  });
+  {
+    const load = snap.cpu?.loadPct ?? 0;
+    const act = { active: load > 5, speed: Math.min(1, load / 100 + 0.1) };
+    traces.push(...tracePair("trace-ddr", "cpu", "mem", "DDR",
+      `M ${cpuX + cpuCard.w} ${midY} L ${memCard.x} ${midY}`, "#C9A87C", act, act));
+  }
 
   // one lane per storage device: CPU bottom edge -> down -> across -> disk top
   const cpuBottom = cpuCard.y + cpuCard.h;
@@ -175,17 +208,15 @@ export function computeLayout(snap: Snapshot): Layout {
     const transport = disk?.transport ?? "io";
     const label =
       transport === "nvme" ? "PCIe x4" : transport === "sata" ? "SATA" : transport === "usb" ? "USB" : transport.toUpperCase();
-    const rw = (disk?.readMBs ?? 0) + (disk?.writeMBs ?? 0);
-    traces.push({
-      id: `trace-disk-${dc.ref >= 0 ? dc.ref : i}`,
-      from: "cpu",
-      to: dc.id,
-      label,
-      d: `M ${sx} ${cpuBottom} L ${sx} ${laneMidY} L ${dx} ${laneMidY} L ${dx} ${dc.y}`,
-      active: rw > 0.5,
-      color: disk?.holdsModel ? "#D97757" : "#8A8578",
-      speed: Math.min(1, 0.15 + rw / 1200),
-    });
+    // direction-aware: tx wire carries writes (cpu→disk), rx carries reads
+    // (disk→cpu); each lights and speeds up from its own measured MB/s.
+    const wMBs = disk?.writeMBs ?? 0;
+    const rMBs = disk?.readMBs ?? 0;
+    traces.push(...tracePair(`trace-disk-${dc.ref >= 0 ? dc.ref : i}`, "cpu", dc.id, label,
+      `M ${sx} ${cpuBottom} L ${sx} ${laneMidY} L ${dx} ${laneMidY} L ${dx} ${dc.y}`,
+      disk?.holdsModel ? "#D97757" : "#8A8578",
+      { active: wMBs > 0.5, speed: Math.min(1, 0.15 + wMBs / 1200) },
+      { active: rMBs > 0.5, speed: Math.min(1, 0.15 + rMBs / 1200) }));
   });
 
   const footerBar = { x: PAD, y: botY + DISK_ROW_H + FOOTER_GAP, w: innerW, h: FOOTER_H };

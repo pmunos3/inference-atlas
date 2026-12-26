@@ -54,11 +54,11 @@ test("layout: cards are sized to their content (more GPUs => taller pool)", () =
   expect(bigL.height).toBeGreaterThan(small.height);
 });
 
-test("layout: every disk gets its own lane to the CPU", () => {
+test("layout: every disk gets its own TX/RX lane pair to the CPU", () => {
   const snap = demoSnapshot();
   const l = computeLayout(snap);
   const diskTraces = l.traces.filter((t) => t.id.startsWith("trace-disk-"));
-  expect(diskTraces.length).toBe(snap.disks.length);
+  expect(diskTraces.length).toBe(snap.disks.length * 2); // tx + rx per disk
   const ids = new Set(l.cards.map((c) => c.id));
   for (const t of diskTraces) {
     expect(t.from).toBe("cpu");
@@ -68,6 +68,48 @@ test("layout: every disk gets its own lane to the CPU", () => {
   }
   const startXs = diskTraces.map((t) => Number(t.d.split(" ")[1]));
   expect(new Set(startXs).size).toBe(startXs.length);
+});
+
+test("layout: every link emits exactly one tx and one rx wire", () => {
+  const l = computeLayout(demoSnapshot());
+  const byLink = new Map();
+  for (const t of l.traces) {
+    if (!byLink.has(t.link)) byLink.set(t.link, []);
+    byLink.get(t.link).push(t);
+  }
+  expect(byLink.size).toBeGreaterThan(0);
+  for (const [link, pair] of byLink) {
+    expect(pair.length).toBe(2);
+    const dirs = pair.map((t) => t.dir).sort();
+    expect(dirs).toEqual(["rx", "tx"]);
+    expect(pair[0].id).toBe(`${link}-${pair[0].dir}`);
+    expect(pair[1].id).toBe(`${link}-${pair[1].dir}`);
+    // the two wires must be geometrically distinct (parallel, not coincident)
+    expect(pair[0].d).not.toBe(pair[1].d);
+    expect(pair[0].label).toBe(pair[1].label);
+    expect(pair[0].from).toBe(pair[1].from);
+    expect(pair[0].to).toBe(pair[1].to);
+  }
+});
+
+test("layout: disk lanes are direction-aware (tx=writes, rx=reads)", () => {
+  const snap = demoSnapshot();
+  snap.disks[0].readMBs = 0;
+  snap.disks[0].writeMBs = 800;
+  const l = computeLayout(snap);
+  const tx = l.traces.find((t) => t.id === "trace-disk-0-tx")!;
+  const rx = l.traces.find((t) => t.id === "trace-disk-0-rx")!;
+  expect(tx).toBeTruthy();
+  expect(rx).toBeTruthy();
+  expect(tx.active).toBe(true); // writing
+  expect(rx.active).toBe(false); // no reads
+  expect(tx.speed).toBeGreaterThan(rx.speed);
+  // reverse the traffic: now rx lights, tx stays idle
+  snap.disks[0].readMBs = 800;
+  snap.disks[0].writeMBs = 0;
+  const l2 = computeLayout(snap);
+  expect(l2.traces.find((t) => t.id === "trace-disk-0-tx")!.active).toBe(false);
+  expect(l2.traces.find((t) => t.id === "trace-disk-0-rx")!.active).toBe(true);
 });
 
 test("layout: all cards stay inside the canvas", () => {
@@ -93,9 +135,13 @@ test("layout: active trace speed scales with gpu util", () => {
   const snap = demoSnapshot();
   snap.gpus[0].utilPct = 100;
   const l = computeLayout(snap);
-  const pcie = l.traces.find((t) => t.id === "trace-pcie-gpu")!;
+  const pcie = l.traces.find((t) => t.id === "trace-pcie-gpu-tx")!;
   expect(pcie.active).toBe(true);
   expect(pcie.speed).toBeGreaterThan(0.5);
+  // both wires of the link share aggregate-util activity
+  const rx = l.traces.find((t) => t.id === "trace-pcie-gpu-rx")!;
+  expect(rx.active).toBe(true);
+  expect(rx.speed).toBe(pcie.speed);
 });
 
 test("layout: cpu card is content-sized and vertically centered in the band", () => {
@@ -154,9 +200,9 @@ test("layout: mem card is content-fit with doubled DIMM tiles and centered", () 
   expect(Math.abs(above - below)).toBeLessThanOrEqual(1);
 });
 
-test("layout: display GPU card gets a back trace to the cpu", () => {
+test("layout: display GPU card gets a back trace pair to the cpu", () => {
   const l = computeLayout(demoSnapshot());
-  const t = l.traces.find((x) => x.id === "trace-pcie-display");
+  const t = l.traces.find((x) => x.id === "trace-pcie-display-tx");
   expect(t).toBeTruthy();
   expect(t!.from).toBe("gpu-display");
   expect(t!.to).toBe("cpu");
@@ -169,7 +215,12 @@ test("layout: display GPU card gets a back trace to the cpu", () => {
   expect(entryY).toBeGreaterThan(cpu.y);
   expect(entryY).toBeLessThan(cpu.y + cpu.h);
   // enters below the PCIe pool trace line so the two never overlap
-  const pcie = l.traces.find((x) => x.id === "trace-pcie-gpu")!;
+  const pcie = l.traces.find((x) => x.id === "trace-pcie-gpu-tx")!;
   const pcieY = Number(pcie.d.split(" ")[2]);
   expect(entryY).toBeGreaterThan(pcieY);
+  // the rx wire mirrors the tx wire across the base route (opposite offset)
+  const rx = l.traces.find((x) => x.id === "trace-pcie-display-rx")!;
+  expect(rx.d).not.toBe(t!.d);
+  const rxNums = rx.d.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
+  expect(rxNums[rxNums.length - 1]).not.toBe(entryY);
 });

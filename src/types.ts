@@ -177,6 +177,10 @@ export interface CardLayout {
 
 export interface TraceLayout {
   id: string;
+  /** Shared id across a link's TX/RX trace pair; the UI draws one label per pair. */
+  link: string;
+  /** "tx" = traffic flows from→to; "rx" = traffic flows to→from. */
+  dir: "tx" | "rx";
   from: string; // card id
   to: string; // card id
   label: string;
