@@ -10,6 +10,15 @@ import { demoSnapshot } from "./demo";
 import { computeLayout } from "./layout";
 import { loadOmarchyTheme, omarchyPalette } from "./theme";
 import UI_HTML from "./ui.html" with { type: "text" };
+
+// UI version = the UI_VERSION constant inside ui.html (single source of
+// truth). Sent as X-Atlas-UI on /api/layout so already-open tabs can detect
+// stale JS and self-reload once when the server build changes.
+const UI_VERSION = UI_HTML.match(/UI_VERSION = "([^"]+)"/)?.[1] ?? "unknown";
+const layoutResponse = (obj: unknown) =>
+  new Response(JSON.stringify(obj), {
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Atlas-UI": UI_VERSION },
+  });
 import type { Snapshot } from "./types";
 import { hostname } from "node:os";
 
@@ -184,13 +193,13 @@ export function startServer(cfg: AtlasConfig = loadConfig()): ServerHandles {
       if (url.pathname === "/api/layout") {
         const nodeId = url.searchParams.get("node");
         if (!nodeId || nodeId === "local") {
-          return Response.json(latest ? computeLayout(latest) : { width: 1280, height: 860, cards: [], traces: [] });
+          return layoutResponse(latest ? computeLayout(latest) : { width: 1280, height: 860, cards: [], traces: [] });
         }
         const n = nodes.find((x) => x.id === nodeId);
         if (!n) return new Response("unknown node", { status: 404 });
         const f = await fetchNode(n);
         if (!f.snap) return Response.json({ error: f.err ?? "unreachable" }, { status: 502 });
-        return Response.json(computeLayout(f.snap));
+        return layoutResponse(computeLayout(f.snap));
       }
       if (url.pathname === "/api/settings") {
         if (req.method === "GET") {

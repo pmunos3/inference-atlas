@@ -227,12 +227,28 @@ function showNodeError(msg) {
   document.getElementById("subtitle").textContent = "node offline \u00b7 " + (msg || "");
 }
 
+// Bump whenever the UI's rendering contract changes (trace shape, card
+// schema, ...). The server echoes this back as X-Atlas-UI on /api/layout;
+// if an open tab's JS diverges from the server build, reload it once so
+// stale JS never renders against a mismatched API.
+const UI_VERSION = "***";
+let uiReloaded = false;
+function checkUiVersion(sv) {
+  if (!sv || sv === UI_VERSION || uiReloaded) return;
+  let seen = null;
+  try { seen = sessionStorage.getItem("atlas-ui-sv"); } catch {}
+  if (seen === sv) return; // already reloaded once for this server version
+  uiReloaded = true;
+  try { sessionStorage.setItem("atlas-ui-sv", sv); } catch {}
+  location.reload();
+}
+
 async function refresh() {
   const qs = node && node !== "local" ? "?node=" + encodeURIComponent(node) : "";
   try {
     const [s, l] = await Promise.all([
       fetch("/api/snapshot" + qs).then(r => r.json()),
-      fetch("/api/layout" + qs).then(r => r.json()),
+      fetch("/api/layout" + qs).then(r => { checkUiVersion(r.headers.get("X-Atlas-UI")); return r.json(); }),
     ]);
     if (s && s.error) { showNodeError(s.error); return; }
     snap = s; layout = l;
