@@ -13,7 +13,7 @@ optdepends=('nvidia-utils: NVIDIA GPU telemetry via nvidia-smi'
 makedepends=('git')
 options=('!debug')
 source=("${url}/archive/refs/tags/v${pkgver}.tar.gz")
-sha256sums=('0e4fcf9dbf327aece9f481f84de36c0377fa209a7b5826e14022a1432be83d83')
+sha256sums=('c0d9d9946cafa0a0564dd4d55394f384c7acaac454fbd2879d7b8a3690371ea4')
 
 build() {
   cd "${srcdir}/${_pkgname}-${pkgver}"
