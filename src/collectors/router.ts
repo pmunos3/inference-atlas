@@ -51,6 +51,9 @@ export function parseRouterStatus(raw: unknown): RouterModelStatus[] {
       lastRequestTs: num(b.last_request_ts) ?? num(b.lastRequestTs),
       pid: num(b.pid),
       port: num(b.port),
+      // model_file (router >= 0.4 contract): the GGUF path behind the id —
+      // atlas derives sizeBytes + the quant tag from it. Absent -> null.
+      modelFile: typeof b.model_file === "string" && b.model_file.trim().length > 0 ? b.model_file.trim() : null,
     });
   };
   const fromArray = (arr: unknown[]): void => {

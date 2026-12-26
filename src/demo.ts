@@ -152,9 +152,9 @@ export function demoSnapshot(): Snapshot {
           loadedModels: ["demo-70b-instruct"],
           vramUsedBytes: vramUsed * 1024 * 1024,
           models: [
-            { id: "demo-70b-instruct", state: "loaded", vramMb: vramUsed, lastRequestTs: Math.round(Date.now() / 1000 - wave(4000) * 600), pid: 42001, port: 18080 },
-            { id: "demo-27b-uncensored", state: "idle", vramMb: 0, lastRequestTs: Math.round(Date.now() / 1000 - wave(7000, 1) * 3600), pid: null, port: null },
-            { id: "demo-3b-instruct", state: "stopped", vramMb: 0, lastRequestTs: null, pid: null, port: null },
+            { id: "demo-70b-instruct", state: "loaded", vramMb: vramUsed, lastRequestTs: Math.round(Date.now() / 1000 - wave(4000) * 600), pid: 42001, port: 18080, modelFile: null },
+            { id: "demo-27b-uncensored", state: "idle", vramMb: 0, lastRequestTs: Math.round(Date.now() / 1000 - wave(7000, 1) * 3600), pid: null, port: null, modelFile: null },
+            { id: "demo-3b-instruct", state: "stopped", vramMb: 0, lastRequestTs: null, pid: null, port: null, modelFile: null },
           ],
         },
       },

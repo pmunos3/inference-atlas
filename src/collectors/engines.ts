@@ -1,6 +1,6 @@
 // Inference engine detection: Ollama, llama.cpp server, vLLM, LM Studio.
 import { execFile } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { EngineInfo, EngineModelInfo, RouterModelStatus, RouterRunState } from "../types";
@@ -134,6 +134,53 @@ export function parseNglFromCmdline(cmdline: string): number | null {
   return m ? parseInt(m[1], 10) : null;
 }
 
+/** Parse --ctx-size N / -c N out of a backend command line (token-boundary
+ * safe: "--cache-type-k q4_0" must not match the bare -c form). */
+export function parseCtxFromCmdline(cmdline: string): number | null {
+  const m =
+    cmdline.match(/(?:^|\s)--ctx-size(?:=|\s+)(\d+)/) ??
+    cmdline.match(/(?:^|\s)-c(?:=|\s+)(\d+)(?=\s|$)/);
+  return m ? parseInt(m[1], 10) : null;
+}
+
+/** Quant tag from a GGUF filename ("…-Q4_K_M.gguf" → "Q4_K_M"); null when the
+ * name carries none (e.g. "…-Mix-33G.gguf"). Filename-only by design: the
+ * GGUF file_type enum shifts between llama.cpp versions and a wrong label is
+ * worse than an em-dash. */
+export function quantFromFileName(modelPath: string): string | null {
+  const base = modelPath.split("/").pop() ?? "";
+  const m = base.match(/-(Q\d+(?:_[A-Za-z0-9]+)*)\.gguf$/i);
+  return m ? m[1].toUpperCase() : null;
+}
+
+/** Tolerate router-config data quirks: a model_file value of "KEY=/path.gguf"
+ * (an env-style prefix leaked into the router config) still resolves to the
+ * path part. Anything else passes through; the caller's stat decides. */
+export function resolveModelFilePath(raw: string): string | null {
+  const s = String(raw ?? "").trim();
+  if (!s) return null;
+  const m = s.match(/=\s*(\/[^=]+)$/);
+  return m ? m[1].trim() : s;
+}
+
+function statFileSize(path: string): number | null {
+  try {
+    return statSync(path).size;
+  } catch {
+    return null;
+  }
+}
+
+async function readProcCmdline(pid: number): Promise<string | null> {
+  if (process.platform !== "linux") return null;
+  try {
+    const { readFile } = await import("node:fs/promises");
+    return (await readFile(`/proc/${pid}/cmdline`, "utf8")).replace(/\0+/g, " ").trim();
+  } catch {
+    return null;
+  }
+}
+
 /** True for GGUF / ollama model_info keys that carry the layer count. */
 export function isBlockCountKey(key: string): boolean {
   return (
@@ -246,13 +293,147 @@ export function pickBlockCount(modelInfo: Record<string, number>): number | null
   return null;
 }
 
+// ---------------------------------------------------------------------------
+// router-model augmentation (b550 reporting fixes, 2026-12-26)
+//
+// The router's /status hands atlas a pid per model — attribution that used to
+// require scanning /proc for the model path. Three things the contract alone
+// could not tell atlas, now measured locally instead of trusted:
+//   · VRAM: the router's vram_mb is a SINGLE-GPU figure (its nvidia-smi map
+//     assigns per pid instead of summing, so a --tensor-split 1,1,1 model on
+//     3× 3060 reports one GPU's share). smiVramByPid() sums every row for the
+//     pid across GPUs — the engine's real footprint.
+//   · model_file → sizeBytes (block bar) + quant tag from the filename.
+//   · backend cmdline (--n-gpu-layers, --ctx-size) via the pid — read from
+//     /proc, NOT a backend socket probe, so the /status-only polling rule
+//     (no socket activation, no idle-unload defeat) still holds.
+// Everything degrades to the contract value (or null → em-dash) when a source
+// is unavailable. Parallel arrays by construction: eng.models[i] corresponds
+// to eng.router.models[i] (routerEngineFromStatus builds both from one list).
+// ---------------------------------------------------------------------------
+
+export interface RouterAugDeps {
+  smiVramByPid?: () => Promise<Map<number, number>>;
+  readCmdline?: (pid: number) => Promise<string | null>;
+  statSize?: (path: string) => number | null;
+  ggufBlocks?: (modelPath: string) => Promise<number | null>;
+}
+
+export async function augmentRouterEngine(
+  eng: EngineInfo,
+  deps: RouterAugDeps = {},
+): Promise<void> {
+  const rm = eng.router;
+  if (!rm) return;
+  const smi = deps.smiVramByPid ?? smiVramByPid;
+  const readCmdline = deps.readCmdline ?? readProcCmdline;
+  const statSize = deps.statSize ?? statFileSize;
+  const ggufBlocks = deps.ggufBlocks ?? ggufBlockCount;
+
+  let measuredAny = false;
+  let usedBytes = 0;
+  let anyVram = false;
+
+  for (let i = 0; i < eng.models.length && i < rm.models.length; i++) {
+    const mm = eng.models[i];
+    const entry = rm.models[i];
+    const resident = entry.state === "loaded" || entry.state === "loading";
+
+    // 0. The contract reports vram_mb: 0 for stopped models — that is "no
+    //    usage", not a measurement. Keep e.models null so selection filters
+    //    (pickEngine) skip non-resident rows.
+    if (!resident) {
+      mm.vramBytes = null;
+      mm.vramSource = null;
+    }
+
+    // 1. measured VRAM for the resident model's pid (summed across GPUs)
+    let measured: number | null = null;
+    if (resident && entry.pid != null) {
+      const smiMap = await smi();
+      measured = smiMap.get(entry.pid) ?? null;
+      if (measured != null) {
+        mm.vramBytes = measured;
+        mm.vramSource = `nvidia-smi process memory (pid ${entry.pid}, summed across GPUs)`;
+        measuredAny = true;
+      }
+    }
+
+    // 2. model file: size (block bar) + quant tag (filename)
+    const rawFile = entry.modelFile ?? null;
+    const filePath = rawFile ? resolveModelFilePath(rawFile) : null;
+    let blockCount: number | null = null;
+    if (filePath) {
+      const size = statSize(filePath);
+      if (size != null) mm.sizeBytes = size;
+      const quant = quantFromFileName(filePath);
+      if (quant) mm.quant = quant;
+      blockCount = await ggufBlocks(filePath);
+    }
+
+    // 3. backend cmdline via the pid: layer split + context size
+    let ngl: number | null = null;
+    let ctx: number | null = null;
+    if (entry.pid != null) {
+      const cl = await readCmdline(entry.pid);
+      if (cl) {
+        ngl = parseNglFromCmdline(cl);
+        ctx = parseCtxFromCmdline(cl);
+      }
+    }
+    if (ctx != null) {
+      mm.ctxLen = ctx;
+      mm.ctxSource = `backend cmdline --ctx-size (pid ${entry.pid})`;
+    }
+
+    // 4. layer split: cmdline ngl clamped to the GGUF block count; else the
+    //    residency heuristic used for direct engines.
+    const vramForLayers = measured ?? (entry.vramMb != null ? entry.vramMb * 1024 * 1024 : null);
+    if (ngl != null && blockCount != null) {
+      mm.layersGpu = Math.min(ngl, blockCount);
+      mm.layersCpu = Math.max(0, blockCount - mm.layersGpu);
+      mm.layersSource =
+        ngl >= blockCount
+          ? `--n-gpu-layers ${ngl} ≥ ${blockCount} GGUF blocks — full offload to GPU`
+          : `--n-gpu-layers ${ngl} of ${blockCount} GGUF blocks`;
+    } else if (ngl != null) {
+      mm.layersGpu = ngl;
+      mm.layersCpu = null;
+      mm.layersSource = `--n-gpu-layers ${ngl} (GGUF block count unknown)`;
+    } else {
+      const layers = deriveOllamaLayers(blockCount, mm.sizeBytes, vramForLayers);
+      if (layers.gpu != null) {
+        mm.layersGpu = layers.gpu;
+        mm.layersCpu = layers.cpu;
+        mm.layersSource =
+          layers.cpu === 0
+            ? `full VRAM residency (measured ≥ size) — ${layers.gpu}/${layers.gpu} blocks on GPU`
+            : `estimated from weight ratio (approximation) — ${layers.gpu}/${layers.gpu + layers.cpu} blocks`;
+      }
+    }
+
+    // 5. card total: measured footprint where known, contract vram_mb elsewhere
+    if (measured != null) usedBytes += measured;
+    if (entry.vramMb != null) anyVram = true;
+    if (measured == null && entry.vramMb != null) usedBytes += entry.vramMb * 1024 * 1024;
+  }
+
+  rm.vramUsedBytes = measuredAny || anyVram ? usedBytes : null;
+}
+
 const showCache = new Map<string, Record<string, number> | null>();
 
 /** /api/show model_info for an ollama model (cached per name+digest): the
  * only HTTP source of the total layer count. */
 async function ollamaBlockCount(base: string, name: string, digest: string): Promise<number | null> {
   const ck = `${base}|${name}|${digest}`;
-  if (showCache.has(ck)) return pickBlockCount(showCache.get(ck)!);
+  if (showCache.has(ck)) {
+    // cached null = a previous /api/show failed (404/unreachable) — return
+    // null, do NOT feed it to pickBlockCount (Object.entries(null) throws;
+    // exposed 2026-12-26 by the stale-tok/s test's 404-ing mock).
+    const cached = showCache.get(ck);
+    return cached ? pickBlockCount(cached) : null;
+  }
   let info: Record<string, number> | null = null;
   try {
     const res = await fetch(`${base}/api/show`, {
@@ -496,6 +677,30 @@ export function probeEngine(e: EngineInfo): void {
 
 export function probedTokensSec(url: string): number | null {
   return probeState.get(url)?.tokensSec ?? null;
+}
+
+/**
+ * Token-rate lifecycle for one engine (b550 fix, 2026-12-26): a measured rate
+ * describes the model that was resident WHEN it was measured. When the engine
+ * goes idle — ollama's keep_alive expiry, a router model switch — the last
+ * rate is stale, so drop it AND reset the probe slot (the next load re-measures
+ * immediately instead of waiting out an interval). Released/router engines are
+ * managed elsewhere and skipped.
+ */
+function applyTokenState(e: EngineInfo): void {
+  if (e.phase === "released" || e.kind === "llama-router") return;
+  if (e.models.length === 0) {
+    const st = probeState.get(e.url);
+    if (st) {
+      st.tokensSec = null;
+      st.ts = 0;
+      st.nextDue = 0;
+    }
+    e.tokensSec = null;
+    return;
+  }
+  if (e.tokensSec === null) e.tokensSec = probedTokensSec(e.url);
+  probeEngine(e);
 }
 
 async function probeOllama(base: string): Promise<EngineInfo | null> {
@@ -770,6 +975,9 @@ export async function detectEngines(
     if (routerCache.ok) {
       lastRouterRun = { mode: "router", url: router.url, error: null, ts: now };
       const eng = routerEngineFromStatus(router.url, routerCache.entries);
+      // Measure what the contract cannot know: cross-GPU VRAM for the
+      // resident pid, model_file → size/quant, backend cmdline → ctx/layers.
+      await augmentRouterEngine(eng);
       rememberKind(rClean, "llama-router", "router");
       lastKnown.set(rClean, eng);
       results.push(eng);
@@ -784,9 +992,7 @@ export async function detectEngines(
       for (const p of probed) {
         if (!p) continue;
         results.push(p);
-        // prefer native metrics; fall back to our own probe measurement
-        if (p.tokensSec === null) p.tokensSec = probedTokensSec(p.url);
-        probeEngine(p); // fire-and-forget; updates tokensSec for later polls
+        applyTokenState(p);
       }
       stubReleased(urls, results, ports);
       return results;
@@ -809,13 +1015,9 @@ export async function detectEngines(
       if (e) results.push(e);
     }),
   );
-  for (const e of results) {
-    if (e.phase === "released") continue; // no metrics refill, no inference probe
-    if (e.kind === "llama-router") continue; // status-driven; no token probe
-    // prefer native metrics; fall back to our own probe measurement
-    if (e.tokensSec === null) e.tokensSec = probedTokensSec(e.url);
-    probeEngine(e); // fire-and-forget; updates tokensSec for later polls
-  }
+  // Token-rate lifecycle for every engine (released/router handled inside):
+  // idle engines drop the stale measured rate instead of re-advertising it.
+  for (const e of results) applyTokenState(e);
   return results;
 }
 

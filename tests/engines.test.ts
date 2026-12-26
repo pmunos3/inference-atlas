@@ -3,11 +3,18 @@ import {
   detectEngines,
   parseSmiVramCsv,
   parseNglFromCmdline,
+  parseCtxFromCmdline,
   parseGgufBlockCount,
   deriveOllamaLayers,
   pickBlockCount,
   isBlockCountKey,
+  augmentRouterEngine,
+  quantFromFileName,
+  resolveModelFilePath,
+  __resetEngineState,
+  setProbeInterval,
 } from "../src/collectors/engines";
+import { parseRouterStatus, routerEngineFromStatus } from "../src/collectors/router";
 
 test("detectEngines: unreachable URLs yield empty list, no throw", async () => {
   const res = await detectEngines(["http://127.0.0.1:1", "http://127.0.0.1:2"]);
@@ -112,3 +119,114 @@ test("isBlockCountKey / pickBlockCount: layer-count key recognition", () => {
   expect(pickBlockCount({ "llama.layer_count": 32 })).toBe(32);
   expect(pickBlockCount({ "general.name": "x" })).toBeNull();
 });
+
+
+// ---- 2026-12-26 reporting fixes: router augmentation + token lifecycle ----
+
+test("parseCtxFromCmdline: --ctx-size / -c at token boundaries only", () => {
+  expect(parseCtxFromCmdline("llama-server --model /m/x.gguf --ctx-size 131072 --n-gpu-layers 999")).toBe(131072);
+  expect(parseCtxFromCmdline("--ctx-size=4096 --host 0.0.0.0")).toBe(4096);
+  expect(parseCtxFromCmdline("-c 32768 --flash-attn on")).toBe(32768);
+  expect(parseCtxFromCmdline("--cache-type-k q4_0 --no-webui")).toBeNull(); // bare -c must not match inside --cache-type-k
+});
+
+test("quantFromFileName: Q-tags only, case-normalized; none-in-name -> null", () => {
+  expect(quantFromFileName("/m/Llama-3.2-3B-Instruct-Q4_K_M.gguf")).toBe("Q4_K_M");
+  expect(quantFromFileName("/m/x-q4_0.gguf")).toBe("Q4_0");
+  expect(quantFromFileName("/m/Qwen4-35B-A3B-abliterated-Mix-33G.gguf")).toBeNull();
+  expect(quantFromFileName("/m/model.safetensors")).toBeNull();
+});
+
+test("resolveModelFilePath: tolerates KEY=/path config quirk", () => {
+  expect(resolveModelFilePath("/mnt/models/x.gguf")).toBe("/mnt/models/x.gguf");
+  expect(resolveModelFilePath("LLAMA_MODEL=/mnt/models/y.gguf")).toBe("/mnt/models/y.gguf");
+  expect(resolveModelFilePath("   ")).toBeNull();
+});
+
+test("augmentRouterEngine: measured cross-GPU VRAM + file quant + cmdline ctx/layers", async () => {
+  const entries = parseRouterStatus({
+    models: {
+      m1: { state: "loaded", vram_mb: 7592, pid: 42, port: 11441, model_file: "/mnt/data/Model-Q4_K_M.gguf" },
+      m2: { state: "stopped", vram_mb: 0, pid: null, port: null },
+    },
+  });
+  const eng = routerEngineFromStatus("http://router.test:11450", entries);
+  await augmentRouterEngine(eng, {
+    smiVramByPid: async () => new Map([[42, 23012 * 1024 * 1024]]),
+    readCmdline: async (pid) =>
+      pid === 42 ? "llama-server --model /mnt/data/Model-Q4_K_M.gguf --n-gpu-layers 999 --ctx-size 131072 --tensor-split 1,1,1" : null,
+    statSize: () => 33000000000,
+    ggufBlocks: async () => 48,
+  });
+  const m1 = eng.models.find((m) => m.name === "m1")!;
+  // the b550 bug: the contract said 7592MB (one 3060); measurement sums all three
+  expect(m1.vramBytes).toBe(23012 * 1024 * 1024);
+  expect(m1.vramSource).toContain("summed across GPUs");
+  expect(m1.sizeBytes).toBe(33000000000);
+  expect(m1.quant).toBe("Q4_K_M");
+  expect(m1.ctxLen).toBe(131072);
+  expect(m1.ctxSource).toContain("--ctx-size");
+  expect(m1.layersGpu).toBe(48); // ngl 999 clamped to 48 GGUF blocks
+  expect(m1.layersCpu).toBe(0);
+  // card total = measured footprint, not the single-GPU contract figure
+  expect(eng.router?.vramUsedBytes).toBe(23012 * 1024 * 1024);
+  // stopped row: contract vram_mb 0 means "no usage" -> null, excluded from selection
+  const m2 = eng.models.find((m) => m.name === "m2")!;
+  expect(m2.vramBytes).toBeNull();
+});
+
+test("augmentRouterEngine: degrades to contract vram_mb when sources are silent", async () => {
+  const entries = parseRouterStatus({ models: { a: { state: "loaded", vram_mb: 7592, pid: 42, port: 11441 } } });
+  const eng = routerEngineFromStatus("http://router.test:11450", entries);
+  await augmentRouterEngine(eng, {
+    smiVramByPid: async () => new Map(),
+    readCmdline: async () => null,
+    statSize: () => null,
+    ggufBlocks: async () => null,
+  });
+  expect(eng.models[0].vramBytes).toBe(7592 * 1024 * 1024); // contract fallback intact
+  expect(eng.router?.vramUsedBytes).toBe(7592 * 1024 * 1024);
+  expect(eng.models[0].quant).toBeNull();
+  expect(eng.models[0].ctxLen).toBeNull();
+});
+
+test("idle engine drops stale tok/s after model release (b550 annotation)", async () => {
+  __resetEngineState();
+  setProbeInterval(1);
+  let loaded = true;
+  const srv = Bun.serve({
+    port: 0,
+    fetch(req) {
+      const u = new URL(req.url);
+      if (u.pathname === "/api/ps") {
+        return Response.json({
+          models: loaded
+            ? [{ name: "m:1", size: 1000000000, size_vram: 1000000000, digest: "d", details: {}, context_length: 4096 }]
+            : [],
+        });
+      }
+      if (u.pathname === "/api/generate") {
+        // deterministic: 24 tokens in 1e9 ns = 24 tok/s (runProbe's eval_duration path)
+        return Response.json({ eval_count: 24, eval_duration: 1000000000 });
+      }
+      return Response.json({}, 404);
+    },
+  });
+  try {
+    const url = `http://127.0.0.1:${srv.port}`;
+    const first = await detectEngines([url], null);
+    expect(first.length).toBe(1);
+    expect(first[0].models.length).toBe(1);
+    await Bun.sleep(300); // let the fire-and-forget probe land
+    const second = await detectEngines([url], null);
+    expect(second[0].tokensSec).toBe(24); // measured while a model is resident
+    loaded = false;
+    const idle = await detectEngines([url], null);
+    expect(idle[0].models.length).toBe(0);
+    expect(idle[0].tokensSec).toBeNull(); // stale rate dropped after idle release
+  } finally {
+    srv.stop(true);
+    setProbeInterval(0);
+    __resetEngineState();
+  }
+}, 15000);

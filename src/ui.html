@@ -315,12 +315,30 @@ function gpuRole(g) {
   return g.role ?? (/quadro|t400|uhd|iris|vega/i.test(g.name) ? "display" : "inference");
 }
 
-// The engine the atlas tracks: the one holding the largest model file
-// (primary workload wins over incidental loaded models).
+// The engine+model the atlas tracks: the largest model file wins (primary
+// workload over incidental loaded models). Router engines ARE candidates now
+// (2026-12-26 fix): their representative is the RESIDENT model — the
+// augmentator nulls vramBytes on non-loaded rows, so a loaded router model
+// with a measured footprint beats an idle card. Before, llama-router was
+// excluded outright and the footer read "no model" while the router's model
+// was the only workload running.
 function pickEngine() {
-  const withModels = snap.engines.filter((e) => e.models.length > 0 && e.kind !== "llama-router"); // router rows are status cards, not GGUF block bars
-  if (!withModels.length) return null;
-  return withModels.slice().sort((a, b) => (b.models[0].sizeBytes ?? 0) - (a.models[0].sizeBytes ?? 0))[0];
+  const cands = [];
+  for (const e of snap.engines) {
+    if (e.phase === "released") continue;
+    let m = null;
+    if (e.kind === "llama-router") {
+      const res = (e.models || []).filter((x) => x.vramBytes != null);
+      res.sort((a, b) => (b.sizeBytes ?? 0) - (a.sizeBytes ?? 0));
+      m = res[0] || null;
+    } else if (e.models.length) {
+      m = e.models[0];
+    }
+    if (m) cands.push({ e, m });
+  }
+  if (!cands.length) return null;
+  cands.sort((a, b) => (b.m.sizeBytes ?? 0) - (a.m.sizeBytes ?? 0));
+  return cands[0];
 }
 
 function drawCard(c) {
@@ -454,8 +472,9 @@ function stat(g, x, y, w, text) {
 
 function drawFooterBar() {
   const f = layout.footerBar;
-  const engine = pickEngine();
-  const model = engine && engine.models[0];
+  const picked = pickEngine();
+  const engine = picked && picked.e;
+  const model = picked && picked.m;
   const tps = engine && engine.tokensSec ? ` · ${engine.tokensSec.toFixed(1)} tok/s` : "";
   label(svg, f.x, f.y - 6, model ? `model blocks: ${model.name}${tps}` : "model blocks: (no model loaded)");
   if (!model) {
@@ -535,11 +554,14 @@ function toast(msg) {
 // cells instead of one concatenated stat line (cosmetic adjustment 3). Values
 // come from each engine API when it reports them; an em-dash means the source
 // is silent for that field. Where the collector derived a value locally, its
-// provenance (vramSource / layersSource) rides along as the pill tooltip.
+// provenance (vramSource / layersSource / ctxSource) rides along as the pill
+// tooltip. Router cards reuse this renderer under their loaded rows
+// (2026-12-26 fix — the bubbles were lost when the direct llamacpp card
+// became the router status card in v0.6.0).
 function drawFieldPills(g, x, y, m, maxW) {
   const fields = [
-    ["quant", m.quant ?? "—", null],
-    ["ctx", m.ctxLen != null ? String(m.ctxLen) : "—", null],
+    ["quant", m.quant ?? "—", m.quant == null ? "quantization not reported for this model" : null],
+    ["ctx", m.ctxLen != null ? String(m.ctxLen) : "—", m.ctxLen != null ? (m.ctxSource ?? null) : "engine does not report context length"],
     ["vram", fmtGB(m.vramBytes), m.vramSource ?? (m.vramBytes == null ? "engine does not report VRAM for this model" : null)],
     ["gpu/cpu", (m.layersGpu ?? "?") + "/" + (m.layersCpu ?? "?"), m.layersSource ?? (m.layersGpu == null ? "layer split unknown — engine does not report it" : null)],
   ];
@@ -582,6 +604,9 @@ function drawInferencePanel() {
   const y0 = (layout.footerBar?.y ?? layout.height) + 60;
   const rowH = 18;
   const modelH = 36; // name row + engine-field pill row (cosmetic adjustment 3)
+  // Router rows grow the same pill row under LOADED models (2026-12-26):
+  // status line + pills = modelH; idle/stopped rows stay single-line.
+  const routerRowCost = (state) => (state === "loaded" || state === "loading" ? modelH : rowH);
   const GROUP_HEAD_H = 52; // section header + breathing room
   // Fallback logging (spec item 3): configured router unreachable -> the panel
   // below is direct-probed; say so (and that backend sockets may wake).
@@ -589,10 +614,12 @@ function drawInferencePanel() {
   const blocks = list.map((e) => {
     const rel = e.phase === "released";
     if (e.kind === "llama-router" && e.router && !rel) {
-      // status-driven card: one row per model, capped at 6 like the others
-      const rows = Math.min(e.router.models.length, 6);
+      // status-driven card: one row per model, capped at 6 like the others.
+      // Loaded rows cost modelH (status + metadata pills), others rowH.
+      const rows = e.router.models.slice(0, 6);
       const more = e.router.models.length > 6 ? rowH : 0;
-      return { e, ms: [], h: 62 + rows * rowH + more + 8, rel, more: 0 };
+      const cost = rows.reduce((a, m) => a + routerRowCost(m.state), 0);
+      return { e, ms: [], h: 62 + cost + more + 8, rel, more: 0 };
     }
     const ms = rel ? [] : e.models.slice(0, 4);
     const h = 40 + ms.length * modelH + (rel ? rowH : (e.models.length > 4 ? rowH : 6));
@@ -643,8 +670,9 @@ function drawInferencePanel() {
         const rm = b.e.router;
         stat(g, 40, y + 44, layout.width - 80, `${rm.totalModels} configured · ${rm.loadedModels.length} loaded${rm.vramUsedBytes != null ? " · VRAM in use " + fmtGB(rm.vramUsedBytes) : ""}`);
         const rrows = rm.models.slice(0, 6);
-        rrows.forEach((m, i) => {
-          const my = y + 62 + i * rowH;
+        let ry = y + 62;
+        rrows.forEach((m) => {
+          const my = ry;
           const last = m.lastRequestTs ? agoText(m.lastRequestTs) : "never";
           stat(g, 40, my, layout.width - 260, `${m.id} · ${m.state}${m.vramMb != null ? " · " + m.vramMb + "MB" : ""}${m.pid != null ? " · pid " + m.pid : ""}${m.port != null ? ":" + m.port : ""} · last ${last}`);
           if (!b.e.url.startsWith("demo://")) {
@@ -656,8 +684,17 @@ function drawInferencePanel() {
             bg2.addEventListener("click", () => routerAdmin(canUnload ? "unload" : "preload", m.id));
             tip(bg2, canUnload ? `POST /admin/unload?model=${m.id} — stop its backend service` : `POST /admin/preload?model=${m.id} — force-load now`);
           }
+          // metadata pills under the ACTIVE model (2026-12-26 fix): quant /
+          // ctx / vram / gpu-cpu — same renderer + provenance tooltips as the
+          // other engine cards. Fed by augmentRouterEngine (model_file + pid
+          // cmdline + nvidia-smi); demo rows carry no modelFile → no pills.
+          if (m.state === "loaded" || m.state === "loading") {
+            const em = (b.e.models || []).find((x) => x.name === m.id);
+            if (em) drawFieldPills(g, 40, my + 6, em, layout.width - 260);
+          }
+          ry += routerRowCost(m.state);
         });
-        if (rm.models.length > 6) stat(g, 40, y + 62 + rrows.length * rowH, layout.width - 80, "+" + (rm.models.length - 6) + " more model(s)");
+        if (rm.models.length > 6) stat(g, 40, ry, layout.width - 80, "+" + (rm.models.length - 6) + " more model(s)");
       } else {
         if (b.rel) stat(g, 40, y + 44, layout.width - 80, "released — zero atlas traffic; VRAM frees once no client keeps it busy");
         b.ms.forEach((m, i) => {
@@ -673,9 +710,10 @@ function drawInferencePanel() {
 }
 
 function updateHeader() {
-  const engine = pickEngine();
+  const picked = pickEngine();
+  const engine = picked && picked.e;
   const phase = engine ? (engine.phase ?? "idle") : "idle";
-  const model = engine ? engine.models[0].name : "no model";
+  const model = picked ? picked.m.name : "no model";
   const nEng = snap.engines.filter((e) => e.online).length;
   document.getElementById("subtitle").textContent =
     `${view === "layout" ? "Layout" : "Inference"} · ${phase} phase · ${model}${nEng > 1 ? ` · ${nEng} engines` : ""}${snap.router && snap.router.mode === "fallback" ? " · router-fallback" : ""}${snap.demo ? " · DEMO" : ""} · ${snap.host}`;

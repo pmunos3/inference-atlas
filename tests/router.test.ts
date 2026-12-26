@@ -33,13 +33,25 @@ function useCacheFile(file: string) {
 describe("parseRouterStatus: tolerant contract parsing", () => {
   test("documented shapes all yield the same list", () => {
     expect(parseRouterStatus({ models: { m1: { state: "loaded", vram_mb: 100, port: 11441 } } })).toEqual([
-      { id: "m1", state: "loaded", vramMb: 100, lastRequestTs: null, pid: null, port: 11441 },
+      { id: "m1", state: "loaded", vramMb: 100, lastRequestTs: null, pid: null, port: 11441, modelFile: null },
     ]);
     expect(parseRouterStatus({ models: [{ model: "m2", state: "idle", last_request_ts: 5 }] })[0]).toEqual({
-      id: "m2", state: "idle", vramMb: null, lastRequestTs: 5, pid: null, port: null,
+      id: "m2", state: "idle", vramMb: null, lastRequestTs: 5, pid: null, port: null, modelFile: null,
     });
     expect(parseRouterStatus([{ name: "m3" }])[0].id).toBe("m3");
     expect(parseRouterStatus({ m4: { state: "stopped" } })[0].id).toBe("m4");
+  });
+  test("model_file is parsed into modelFile; absent/blank -> null", () => {
+    const p = parseRouterStatus({
+      models: [
+        { id: "a", state: "loaded", model_file: " /mnt/x.gguf " },
+        { id: "b", state: "idle" },
+        { id: "c", state: "idle", model_file: "   " },
+      ],
+    });
+    expect(p[0].modelFile).toBe("/mnt/x.gguf"); // trimmed
+    expect(p[1].modelFile).toBeNull();
+    expect(p[2].modelFile).toBeNull();
   });
   test("garbage degrades, never throws", () => {
     expect(parseRouterStatus(null)).toEqual([]);

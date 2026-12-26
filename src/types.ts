@@ -88,6 +88,9 @@ export interface EngineModelInfo {
   /** Provenance of layersGpu/layersCpu (how the split was derived). Shown
    * as the gpu/cpu pill's tooltip; null when the split is unknown. */
   layersSource?: string | null;
+  /** Provenance of ctxLen (how the context length was learned). Shown as the
+   * ctx pill's tooltip; null when the engine does not report it. */
+  ctxSource?: string | null;
 }
 
 // ---- llama-router (spec): router-first discovery for the socket-activated
@@ -103,6 +106,9 @@ export interface RouterModelStatus {
   lastRequestTs: number | null;
   pid: number | null;
   port: number | null;
+  /** Model file path when /status exposes it (router >= 0.4: model_file).
+   * Atlas derives sizeBytes + the quant tag from it; null when absent. */
+  modelFile: string | null;
 }
 
 export interface RouterCardInfo {
