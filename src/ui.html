@@ -237,7 +237,7 @@ function showNodeError(msg) {
 // schema, ...). The server echoes this back as X-Atlas-UI on /api/layout;
 // if an open tab's JS diverges from the server build, reload it once so
 // stale JS never renders against a mismatched API.
-const UI_VERSION = "2026-12-27.2";
+const UI_VERSION = "2026-12-27.3";
 let uiReloaded = false;
 function checkUiVersion(sv) {
   if (!sv || sv === UI_VERSION || uiReloaded) return;
@@ -660,7 +660,7 @@ function drawInferencePanel() {
     if (!gmap.has(h)) { const gr = { host: h, engines: [] }; gmap.set(h, gr); groups.push(gr); }
     gmap.get(h).engines.push(e);
   }
-  const y0 = layout.height + 72; // clears the disk row (footer strip removed 2026-12-27; old anchor was footerBar.y+60)
+  const y0 = layout.height + 40; // tightens the void left by the removed footer strip (was +72; disk cards end 16px above canvas bottom)
   const rowH = 18;
   const modelH = 36; // name row + engine-field pill row (cosmetic adjustment 3)
   // Router rows grow the same pill row under LOADED models (2026-12-26):
