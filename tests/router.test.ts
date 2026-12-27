@@ -204,3 +204,31 @@ describe("router admin actions", () => {
     }
   });
 });
+
+// ---------- passive rate fields (2026-12-27) ----------
+
+test("tokens_sec parses when present; absent keys stay absent (old shapes byte-identical)", () => {
+  const withRate = parseRouterStatus({
+    models: { m: { state: "loaded", vram_mb: 100, tokens_sec: 42.5, last_tokens_ts: 1234, tokens_total: 999, requests_total: 7 } },
+  });
+  expect(withRate[0].tokensSec).toBe(42.5);
+  expect(withRate[0].lastTokensTs).toBe(1234);
+  expect(withRate[0].tokensTotal).toBe(999);
+  expect(withRate[0].requestsTotal).toBe(7);
+  const noRate = parseRouterStatus({ models: { m: { state: "loaded", vram_mb: 100 } } });
+  expect("tokensSec" in noRate[0]).toBe(false); // key absent -> toEqual shapes unchanged
+});
+
+test("routerEngineFromStatus: per-model + engine-level rate = fastest loaded model", () => {
+  const entries = parseRouterStatus({
+    models: {
+      a: { state: "loaded", vram_mb: 100, tokens_sec: 12 },
+      b: { state: "loaded", vram_mb: 200, tokens_sec: 30 },
+      c: { state: "stopped", vram_mb: 0, tokens_sec: 99 },
+    },
+  });
+  const eng = routerEngineFromStatus("http://router.test:11450", entries);
+  expect(eng.models.find((m) => m.name === "a")!.tokensSec).toBe(12);
+  expect(eng.tokensSec).toBe(30); // stopped model's 99 excluded
+  expect(eng.tokensSource).toContain("tokens_sec");
+});

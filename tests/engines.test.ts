@@ -4,6 +4,8 @@ import {
   parseSmiVramCsv,
   parseNglFromCmdline,
   parseCtxFromCmdline,
+  parseCacheTypesFromCmdline,
+  estimateKvCacheBytes,
   parseGgufBlockCount,
   parseGgufMeta,
   quantFromFileType,
@@ -308,3 +310,117 @@ test("idle engine drops stale tok/s after model release (b550 annotation)", asyn
     __resetEngineState();
   }
 }, 15000);
+
+// ---------- KV-cache derivation + cache-type parsing (2026-12-27) ----------
+
+test("parseCacheTypesFromCmdline: --cache-type-k/v at token boundaries only", () => {
+  expect(parseCacheTypesFromCmdline("llama-server --cache-type-k q4_0 --cache-type-v q4_0")).toEqual({ k: "q4_0", v: "q4_0" });
+  expect(parseCacheTypesFromCmdline("llama-server --cache-type-k=f16 -c 4096")).toEqual({ k: "f16", v: null });
+  expect(parseCacheTypesFromCmdline("llama-server --no-cache-type-k q4_0")).toEqual({ k: null, v: null });
+  expect(parseCacheTypesFromCmdline(null)).toEqual({ k: null, v: null });
+  expect(parseCacheTypesFromCmdline("")).toEqual({ k: null, v: null });
+});
+
+test("parseGgufMeta: KV geometry, recurrent_layers bool array and nextn from synthetic GGUF", () => {
+  const putStr = (s: string) => {
+    const b = Buffer.from(s, "utf8");
+    const h = Buffer.alloc(8);
+    h.writeBigUInt64LE(BigInt(b.length));
+    return Buffer.concat([h, b]);
+  };
+  const putU32 = (v: number) => {
+    const b = Buffer.alloc(4);
+    b.writeUInt32LE(v);
+    return b;
+  };
+  const putU64 = (v: bigint) => {
+    const b = Buffer.alloc(8);
+    b.writeBigUInt64LE(v);
+    return b;
+  };
+  const kv = (key: string, vt: number, val: Buffer) => Buffer.concat([putStr(key), putU32(vt), val]);
+  // bool ARRAY kv: type 9, element type 7 (bool), u64 count, then cnt bytes
+  const boolArr = (key: string, arr: boolean[]) =>
+    kv(key, 9, Buffer.concat([putU32(7), putU64(BigInt(arr.length)), Buffer.from(arr.map((v) => (v ? 1 : 0)))]));
+  const hdr = Buffer.alloc(24);
+  hdr.writeUInt32LE(0x46554747, 0);
+  hdr.writeUInt32LE(3, 4);
+  hdr.writeBigUInt64LE(0n, 8);
+  hdr.writeBigUInt64LE(7n, 16); // kv_count
+  const buf = Buffer.concat([
+    hdr,
+    kv("general.architecture", 8, putStr("qwen4exp")),
+    kv("qwen4exp.block_count", 4, putU32(48)),
+    kv("qwen4exp.attention.head_count_kv", 4, putU32(4)),
+    kv("qwen4exp.attention.key_length", 4, putU32(128)),
+    kv("qwen4exp.attention.value_length", 4, putU32(128)),
+    boolArr("qwen4exp.attention.recurrent_layers", [true, false, true, false]),
+    kv("qwen4exp.nextn_predict_layers", 4, putU32(1)),
+  ]);
+  const meta = parseGgufMeta(buf)!;
+  expect(meta.headCountKv).toBe(4);
+  expect(meta.keyLength).toBe(128);
+  expect(meta.valueLength).toBe(128);
+  expect(meta.recurrentLayers).toEqual([true, false, true, false]);
+  expect(meta.nextnPredictLayers).toBe(1);
+});
+
+test("estimateKvCacheBytes: exact geometry, hybrid exclusion, f16-assumption provenance", () => {
+  const base = {
+    blockCount: 48, fileType: null, arch: "qwen4exp", expertCount: null, expertUsedCount: null,
+    headCountKv: 4, keyLength: 128, valueLength: 128,
+  };
+  // q4_0 = 18B per 32-weight block -> 128*18/32 = 72B per head per side;
+  // 4096 ctx * 48 layers * 4 heads * (72+72) = 113,246,208
+  const est = estimateKvCacheBytes({ ...base }, 4096, "q4_0", "q4_0")!;
+  expect(est.bytes).toBe(4096 * 48 * 4 * 144);
+  expect(est.source).toContain("48 attn layers");
+  expect(est.source).toContain("4 KV heads");
+  expect(est.source).toContain("q4_0K/q4_0V");
+  // unreported quant -> f16 ASSUMED, stated in the provenance string
+  const est2 = estimateKvCacheBytes({ ...base }, 4096, null, null)!;
+  expect(est2.bytes).toBe(4096 * 48 * 4 * (256 + 256));
+  expect(est2.source).toContain("f16*");
+  expect(est2.source).toContain("assumed");
+  // mixed: k reported, v not
+  const est3 = estimateKvCacheBytes({ ...base }, 4096, "q8_0", null)!;
+  expect(est3.bytes).toBe(4096 * 48 * 4 * (128 * (34 / 32) + 256));
+  expect(est3.source).toContain("q8_0K");
+  expect(est3.source).toContain("f16*");
+  // hybrid: MTP tail excluded + recurrent layers hold SSM state, not KV
+  const recurrent = Array.from({ length: 47 }, (_, i) => i % 4 === 0); // 12 of 47 main layers recurrent
+  const hybrid = estimateKvCacheBytes(
+    { ...base, nextnPredictLayers: 1, recurrentLayers: recurrent },
+    4096, "q4_0", "q4_0")!;
+  expect(hybrid.bytes).toBe(4096 * 35 * 4 * 144); // 47 main - 12 recurrent = 35 attn
+  expect(hybrid.source).toContain("35 attn layers");
+  expect(hybrid.source).toContain("hybrid");
+  // unknown inputs -> null, never throws
+  expect(estimateKvCacheBytes(null, 4096, "q4_0", "q4_0")).toBeNull();
+  expect(estimateKvCacheBytes({ ...base }, null, "q4_0", "q4_0")).toBeNull();
+  expect(estimateKvCacheBytes({ ...base, headCountKv: null }, 4096, "q4_0", "q4_0")).toBeNull();
+  expect(estimateKvCacheBytes({ ...base, blockCount: 0 }, 4096, "q4_0", "q4_0")).toBeNull();
+});
+
+test("augmentRouterEngine: KV estimate rides on the model when geometry + cache types known", async () => {
+  const entries = parseRouterStatus({
+    models: { m1: { state: "loaded", vram_mb: 7592, pid: 42, port: 11441, model_file: "/mnt/data/M.gguf" } },
+  });
+  const eng = routerEngineFromStatus("http://router.test:11450", entries);
+  await augmentRouterEngine(eng, {
+    smiVramByPid: async () => new Map(),
+    readCmdline: async (pid) =>
+      pid === 42
+        ? "llama-server --model /mnt/data/M.gguf --n-gpu-layers 999 --ctx-size 4096 --cache-type-k q4_0 --cache-type-v q4_0"
+        : null,
+    statSize: () => null,
+    ggufMeta: async () => ({
+      blockCount: 48, fileType: null, arch: null, expertCount: null, expertUsedCount: null,
+      headCountKv: 4, keyLength: 128, valueLength: 128,
+    }),
+  });
+  const m1 = eng.models.find((m) => m.name === "m1")!;
+  expect(m1.kvCacheBytes).toBe(4096 * 48 * 4 * 144);
+  expect(m1.kvSource).toContain("derived");
+  expect(m1.kvSource).toContain("q4_0K/q4_0V");
+});

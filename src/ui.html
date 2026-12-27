@@ -162,6 +162,12 @@ function fmtGB(bytes) {
   const gb = bytes / 1e9;
   return gb >= 1000 ? (gb / 1000).toFixed(1) + " TB" : gb >= 1 ? gb.toFixed(1) + " GB" : (bytes / 1e6).toFixed(0) + " MB";
 }
+// KV-cache figures live in the hundreds-of-MB range — MB precision matters there.
+function fmtKvBytes(bytes) {
+  if (bytes == null) return "—";
+  const mb = bytes / 1e6;
+  return mb >= 1000 ? (mb / 1000).toFixed(1) + " GB" : mb >= 1 ? mb.toFixed(0) + " MB" : (bytes / 1e3).toFixed(0) + " kB";
+}
 function shortGpuName(n) {
   return String(n).replace(/^NVIDIA GeForce /, "").replace(/^NVIDIA /, "").replace(" (demo)", "");
 }
@@ -231,7 +237,7 @@ function showNodeError(msg) {
 // schema, ...). The server echoes this back as X-Atlas-UI on /api/layout;
 // if an open tab's JS diverges from the server build, reload it once so
 // stale JS never renders against a mismatched API.
-const UI_VERSION = "***";
+const UI_VERSION = "2026-12-27.1";
 let uiReloaded = false;
 function checkUiVersion(sv) {
   if (!sv || sv === UI_VERSION || uiReloaded) return;
@@ -501,6 +507,23 @@ function stat(g, x, y, w, text) {
   t.textContent = text.length > Math.floor(w / 6.6) ? text.slice(0, Math.floor(w / 6.6) - 1) + "…" : text;
 }
 
+/** Segmented "defrag-style" model-block bar: 32 cells — the first vramFrac
+ * VRAM-colored (accent), the next 20% sand (RAM split), the rest grey (disk).
+ * Shared by the layout footer (primary model) AND per-engine model blocks in
+ * the inference panel (2026-12-27 fix 4: blocks used to be footer-only). */
+function drawBlockStrip(g, x, y, w, h, model, withTips = true) {
+  const total = model.sizeBytes || 1;
+  const vramFrac = model.vramBytes != null ? Math.min(1, model.vramBytes / total) : 0.6;
+  const n = 32;
+  const bw = (w - (n - 1) * 2) / n;
+  for (let i = 0; i < n; i++) {
+    const frac = (i + 1) / n;
+    const color = frac <= vramFrac ? "var(--accent)" : frac <= vramFrac + 0.2 ? "var(--sand)" : "var(--grey)";
+    const r = el("rect", { x: x + i * (bw + 2), y, width: bw, height: h, rx: 3, fill: color, opacity: 0.85 }, g);
+    if (withTips) tip(r, `layer block ${i + 1}/${n}\nlives in: ${frac <= vramFrac ? "VRAM" : frac <= vramFrac + 0.2 ? "RAM (split)" : "disk"}`);
+  }
+}
+
 function drawFooterBar() {
   const f = layout.footerBar;
   const picked = pickEngine();
@@ -512,17 +535,7 @@ function drawFooterBar() {
     el("rect", { x: f.x, y: f.y, width: f.w, height: f.h, rx: 6, fill: "none", stroke: "var(--border)", "stroke-dasharray": "4 4" }, svg);
     return;
   }
-  const total = model.sizeBytes || 1;
-  const vramFrac = model.vramBytes != null ? Math.min(1, model.vramBytes / total) : 0.6;
-  // segmented "defrag-style" bar: 32 blocks, first vramFrac in VRAM color, rest sand/grey split
-  const n = 32;
-  const bw = (f.w - (n - 1) * 2) / n;
-  for (let i = 0; i < n; i++) {
-    const frac = (i + 1) / n;
-    const color = frac <= vramFrac ? "var(--accent)" : frac <= vramFrac + 0.2 ? "var(--sand)" : "var(--grey)";
-    const r = el("rect", { x: f.x + i * (bw + 2), y: f.y, width: bw, height: f.h, rx: 3, fill: color, opacity: 0.85 }, svg);
-    tip(r, `layer block ${i + 1}/${n}\nlives in: ${frac <= vramFrac ? "VRAM" : frac <= vramFrac + 0.2 ? "RAM (split)" : "disk"}`);
-  }
+  drawBlockStrip(svg, f.x, f.y, f.w, f.h, model);
 }
 
 // ---- engine release / wake -------------------------------------------------
@@ -591,6 +604,11 @@ function toast(msg) {
 // became the router status card in v0.6.0).
 function drawFieldPills(g, x, y, m, maxW) {
   const fields = [
+    // Passive/measured decode rate for THIS model (router tokens_sec or an
+    // engine probe) — hidden entirely when nothing measured it.
+    ...(m.tokensSec != null
+      ? [["tps", (m.tokensSec >= 100 ? Math.round(m.tokensSec) : m.tokensSec.toFixed(1)) + " tok/s", m.tokensSource ?? "measured decode rate"]]
+      : []),
     ["quant", m.quant ?? "—", m.quant == null ? "quantization not reported for this model" : (m.quantSource ?? null)],
     // MoE badge only for real mixture-of-experts models (>1 expert); the
     // tooltip carries the GGUF provenance (2026-12-26 content-derived quant).
@@ -598,6 +616,9 @@ function drawFieldPills(g, x, y, m, maxW) {
       ? [["moe", `${m.moeExperts}/${m.moeActive ?? "?"}`, `mixture-of-experts — ${m.moeExperts} experts, ${m.moeActive ?? "?"} active per token (GGUF *.expert_count / *.expert_used_count)`]]
       : []),
     ["ctx", m.ctxLen != null ? String(m.ctxLen) : "—", m.ctxLen != null ? (m.ctxSource ?? null) : "engine does not report context length"],
+    // KV-cache size — derived from GGUF attention geometry × runtime ctx ×
+    // cache quant; the tooltip states the derivation AND its assumptions.
+    ["kv", m.kvCacheBytes != null ? fmtKvBytes(m.kvCacheBytes) : "—", m.kvSource ?? (m.kvCacheBytes == null ? "KV cache size not reported for this model" : null)],
     ["vram", fmtGB(m.vramBytes), m.vramSource ?? (m.vramBytes == null ? "engine does not report VRAM for this model" : null)],
     ["gpu/cpu", (m.layersGpu ?? "?") + "/" + (m.layersCpu ?? "?"), m.layersSource ?? (m.layersGpu == null ? "layer split unknown — engine does not report it" : null)],
   ];
@@ -617,6 +638,23 @@ function drawFieldPills(g, x, y, m, maxW) {
     tx.appendChild(l2);
     cx += w + 8;
   }
+}
+
+// Per-engine representative model for the model-block strip (fix 4): router
+// engines mirror pickEngine's rule — the LARGEST RESIDENT model —; direct
+// engines use their first model. Null when there is nothing to show.
+const STRIP_H = 34; // label line + 12px bar + margins, reserved per engine card
+function representativeModel(e) {
+  if (e.phase === "released") return null;
+  const ms = e.models || [];
+  if (!ms.length) return null;
+  if (e.kind === "llama-router") {
+    const res = ms.filter((x) => x.vramBytes != null);
+    if (!res.length) return null;
+    res.sort((a, b) => (b.sizeBytes ?? 0) - (a.sizeBytes ?? 0));
+    return res[0];
+  }
+  return ms[0];
 }
 
 function drawInferencePanel() {
@@ -655,10 +693,13 @@ function drawInferencePanel() {
       const rows = e.router.models.slice(0, 6);
       const more = e.router.models.length > 6 ? rowH : 0;
       const cost = rows.reduce((a, m) => a + routerRowCost(m.state), 0);
-      return { e, ms: [], h: 62 + cost + more + 8, rel, more: 0 };
+      const stripH = representativeModel(e) ? STRIP_H : 0;
+      return { e, ms: [], h: 62 + cost + more + 8 + stripH, rel, more: 0 };
     }
     const ms = rel ? [] : e.models.slice(0, 4);
-    const h = 40 + ms.length * modelH + (rel ? rowH : (e.models.length > 4 ? rowH : 6));
+    const rep = rel ? null : representativeModel(e);
+    const stripH = rep ? STRIP_H : 0;
+    const h = 40 + ms.length * modelH + (rel ? rowH : (e.models.length > 4 ? rowH : 6)) + stripH;
     return { e, ms, h, rel, more: rel ? 0 : e.models.length - ms.length };
   });
   const total =
@@ -739,6 +780,14 @@ function drawInferencePanel() {
           drawFieldPills(g, 40, my + 6, m, layout.width - 80);
         });
         if (b.more > 0) stat(g, 40, y + 44 + b.ms.length * modelH, layout.width - 80, "+" + b.more + " more model(s)");
+      }
+      // per-engine model blocks (fix 4): every engine card carries its own
+      // defrag strip for its representative model — no longer footer-only.
+      const rep = representativeModel(b.e);
+      if (rep) {
+        const sy = y + b.h - STRIP_H + 4;
+        stat(g, 40, sy + 10, layout.width - 80, `model blocks: ${rep.name}`);
+        drawBlockStrip(g, 40, sy + 14, layout.width - 80, 12, rep, false);
       }
       y += b.h + 12;
     }
@@ -887,7 +936,7 @@ async function openSettings() {
   if (!st) return;
   document.getElementById("set-theme").value = st.theme || "claude";
   document.getElementById("set-demo").checked = !!st.demo;
-  document.getElementById("set-probe").value = st.tokenProbeS ?? 10;
+  document.getElementById("set-probe").value = st.tokenProbeS ?? 0;
   document.getElementById("set-poll").value = st.pollHz ?? 2;
   const wrap = document.getElementById("set-conns");
   wrap.innerHTML = "";

@@ -11,7 +11,10 @@ export interface AtlasConfig {
   engineUrls: string[];
   modelDirs: string[];
   theme: "claude" | "omarchy" | "dark" | "auto";
-  /** Seconds between token-rate probe transactions per engine. 0 = off. */
+  /** Seconds between token-rate probe transactions per engine. 0 = off
+   * (the default): passive sources only — llama-router /status tokens_sec
+   * and backend /metrics already carry decode rates; a probe fires REAL
+   * completions and costs inference capacity, so it is opt-in. */
   tokenProbeS: number;
   /** Extra substrings that mark a GPU as display/OS-only. */
   gpuDisplayNames: string[];
@@ -44,7 +47,7 @@ export const DEFAULT_CONFIG: AtlasConfig = {
     "/srv/models",
   ],
   theme: "auto",
-  tokenProbeS: 10,
+  tokenProbeS: 0, // OFF by default (passive sources only); 1-3600 to enable
   gpuDisplayNames: [],
   bind: "127.0.0.1",
   nodeUrls: [],

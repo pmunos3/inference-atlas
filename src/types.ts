@@ -99,6 +99,15 @@ export interface EngineModelInfo {
   moeExperts?: number | null;
   /** MoE experts active per token (GGUF *.expert_used_count). */
   moeActive?: number | null;
+  /** Decode rate measured for THIS model (llama-router tokens_sec, or an
+   * engine-level probe result). Null when nothing measured it. */
+  tokensSec?: number | null;
+  /** Provenance of tokensSec (pill tooltip); null when unmeasured. */
+  tokensSource?: string | null;
+  /** Provenance of kvCacheBytes: how the KV-cache figure was derived
+   * (attention dims x runtime ctx x cache quant), assumptions stated.
+   * Null when the engine reports neither and derivation lacks inputs. */
+  kvSource?: string | null;
 }
 
 // ---- llama-router (spec): router-first discovery for the socket-activated
@@ -117,6 +126,12 @@ export interface RouterModelStatus {
   /** Model file path when /status exposes it (router >= 0.4: model_file).
    * Atlas derives sizeBytes + the quant tag from it; null when absent. */
   modelFile: string | null;
+  /** Passive decode rate (router >= 0.4.1: tokens_sec). Set only when the
+   * router reports it — absent keys keep older contract shapes identical. */
+  tokensSec?: number | null;
+  lastTokensTs?: number | null;
+  tokensTotal?: number | null;
+  requestsTotal?: number | null;
 }
 
 export interface RouterCardInfo {
@@ -144,6 +159,8 @@ export interface EngineInfo {
   online: boolean;
   models: EngineModelInfo[];
   tokensSec: number | null;
+  /** Provenance of the engine-level tokensSec (tooltip/badge); null when unmeasured. */
+  tokensSource?: string | null;
   phase: string | null;
   error: string | null;
   /** llama-router contract data; set when kind === "llama-router". */

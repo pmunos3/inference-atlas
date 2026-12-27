@@ -143,6 +143,85 @@ export function parseCtxFromCmdline(cmdline: string): number | null {
   return m ? parseInt(m[1], 10) : null;
 }
 
+/** Parse --cache-type-k/-v out of a backend command line (llama.cpp KV-cache
+ * quant). Absent flags stay null — callers decide the fallback. */
+export function parseCacheTypesFromCmdline(cmdline: string | null): { k: string | null; v: string | null } {
+  if (!cmdline) return { k: null, v: null };
+  const pick = (name: string): string | null => {
+    const m = cmdline.match(new RegExp(`(?:^|\\s)${name}(?:=|\\s+)([A-Za-z0-9_]+)`));
+    return m ? m[1].toLowerCase() : null;
+  };
+  return { k: pick("--cache-type-k"), v: pick("--cache-type-v") };
+}
+
+/** Bytes per element for the KV-cache quant types llama.cpp accepts on
+ * --cache-type-k/v. q4_0 = 18B per 32-weight block (16B quants + 2B fp16
+ * scale); q8_0 = 34B per block. Anything else falls back to the f16 default. */
+const KV_BYTES_PER_ELEM: Record<string, number> = { f32: 4, f16: 2, bf16: 2, q8_0: 34 / 32, q4_0: 18 / 32 };
+
+/**
+ * KV-cache size estimate, derived locally from GGUF attention geometry ×
+ * runtime context × cache quant — NO backend socket involved (the router-first
+ * rule survives; inputs come from the model file and the process cmdline).
+ *
+ *   bytes = ctx × attnLayers × headKv × (keyLen×bpeK + valLen×bpeV)
+ *
+ * attnLayers counts the blocks that actually hold a KV cache: with
+ * recurrent_layers present (hybrid SSM/attention models) only the false
+ * entries of the MAIN stack count — the MTP (nextn) tail is excluded, and
+ * recurrent layers hold conv/SSM state instead of KV. Without the array every
+ * block is an attention block.
+ *
+ * The quant comes from --cache-type-k/v when the backend cmdline is visible;
+ * otherwise f16 (the llama.cpp default) is ASSUMED and the returned source
+ * string says so with an asterisk. SSM/indexer state and compute scratch are
+ * excluded by design — the source string states that too. Pure function.
+ */
+export function estimateKvCacheBytes(
+  meta: GgufMeta | null | undefined,
+  ctxLen: number | null | undefined,
+  cacheTypeK: string | null | undefined,
+  cacheTypeV: string | null | undefined,
+): { bytes: number; source: string } | null {
+  if (!meta || meta.blockCount == null || meta.blockCount <= 0) return null;
+  const headKv = meta.headCountKv ?? null;
+  const keyLen = meta.keyLength ?? null;
+  const valLen = meta.valueLength ?? null;
+  const ctx = ctxLen ?? null;
+  if (headKv == null || headKv <= 0 || keyLen == null || keyLen <= 0 || valLen == null || valLen <= 0) return null;
+  if (ctx == null || ctx <= 0) return null;
+  const extra = meta.nextnPredictLayers ?? 0;
+  const mainLayers = Math.max(1, meta.blockCount - extra);
+  let attnLayers: number;
+  if (meta.recurrentLayers && meta.recurrentLayers.length > 0) {
+    let n = 0;
+    for (let i = 0; i < Math.min(mainLayers, meta.recurrentLayers.length); i++) if (!meta.recurrentLayers[i]) n++;
+    attnLayers = n;
+  } else {
+    attnLayers = meta.blockCount;
+  }
+  if (attnLayers <= 0) return null; // no attention layers → no KV cache
+  const kKnown = cacheTypeK != null && KV_BYTES_PER_ELEM[cacheTypeK] != null;
+  const vKnown = cacheTypeV != null && KV_BYTES_PER_ELEM[cacheTypeV] != null;
+  const bpeK = kKnown ? KV_BYTES_PER_ELEM[cacheTypeK!] : 2; // llama.cpp default: f16
+  const bpeV = vKnown ? KV_BYTES_PER_ELEM[cacheTypeV!] : 2;
+  const bytes = Math.round(ctx * attnLayers * headKv * (keyLen * bpeK + valLen * bpeV));
+  if (!Number.isFinite(bytes) || bytes <= 0) return null;
+  const kLabel = kKnown ? cacheTypeK! : `${cacheTypeK ?? "f16"}*`;
+  const vLabel = vKnown ? cacheTypeV! : `${cacheTypeV ?? "f16"}*`;
+  const assumedNote = !kKnown || !vKnown
+    ? ` — * KV quant not reported by the engine (f16 assumed for unreported side${!kKnown && !vKnown ? "s" : ""})`
+    : "";
+  const source =
+    `derived: ${attnLayers} attn layer${attnLayers === 1 ? "" : "s"}` +
+    (meta.recurrentLayers && meta.recurrentLayers.length > 0
+      ? ` of ${mainLayers} main-stack layers (hybrid — recurrent layers hold SSM state, not KV)`
+      : "") +
+    ` × ${ctx} ctx × ${headKv} KV head${headKv === 1 ? "" : "s"} × (${keyLen}K+${valLen}V)` +
+    ` × ${kLabel}K/${vLabel}V${assumedNote}; excludes SSM/indexer state`;
+  return { bytes, source };
+}
+
 /** Quant tag from a GGUF filename ("…-Q4_K_M.gguf" → "Q4_K_M"); null when the
  * name carries none (e.g. "…-Mix-33G.gguf"). FALLBACK only: the GGUF
  * general.file_type metadata (see quantFromFileType) is authoritative when
@@ -203,6 +282,13 @@ export interface GgufMeta {
   arch: string | null; // general.architecture
   expertCount: number | null; // *.expert_count — MoE total experts (>1 ⇒ MoE)
   expertUsedCount: number | null; // *.expert_used_count — experts active per token
+  // KV-cache derivation inputs (optional: older heads and test mocks omit
+  // them; estimateKvCacheBytes treats a missing field as "unknown").
+  headCountKv?: number | null; // *.attention.head_count_kv — KV heads (GQA)
+  keyLength?: number | null; // *.attention.key_length — per KV head
+  valueLength?: number | null; // *.attention.value_length — per KV head
+  recurrentLayers?: boolean[] | null; // *.attention.recurrent_layers — hybrid models: true = SSM layer (holds state, not KV)
+  nextnPredictLayers?: number | null; // *.nextn_predict_layers — MTP layers, excluded from the main stack
 }
 
 /** llama_ftype enum → display label. Values 0-42 per llama.h (2026-12): the
@@ -241,7 +327,10 @@ export function parseGgufMeta(head: Buffer): GgufMeta | null {
   if (version !== 2 && version !== 3) return null;
   const kvCount = Number(head.readBigUInt64LE(16));
   const TSIZE: Record<number, number> = { 0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8 };
-  const meta: GgufMeta = { blockCount: null, fileType: null, arch: null, expertCount: null, expertUsedCount: null };
+  const meta: GgufMeta = {
+    blockCount: null, fileType: null, arch: null, expertCount: null, expertUsedCount: null,
+    headCountKv: null, keyLength: null, valueLength: null, recurrentLayers: null, nextnPredictLayers: null,
+  };
   let off = 24;
   const rdStr = (): string | null => {
     if (off + 8 > head.length) return null;
@@ -268,6 +357,14 @@ export function parseGgufMeta(head: Buffer): GgufMeta | null {
       off += 4;
       const cnt = Number(head.readBigUInt64LE(off));
       off += 8;
+      // bool arrays ride along when they are small AND named: recurrent_layers
+      // marks hybrid SSM layers (which hold state, not KV cache). The generic
+      // skip below still advances over the elements either way.
+      if (et === 7 && cnt > 0 && cnt <= 8192 && key.endsWith("recurrent_layers") && off + cnt <= head.length) {
+        const arr: boolean[] = new Array(cnt);
+        for (let j = 0; j < cnt; j++) arr[j] = head[off + j] !== 0;
+        meta.recurrentLayers = arr;
+      }
       if (et === 8) {
         for (let j = 0; j < cnt; j++)
           if (rdStr() === null) { off = head.length; break; }
@@ -285,6 +382,10 @@ export function parseGgufMeta(head: Buffer): GgufMeta | null {
       else if (meta.fileType === null && key === "general.file_type") meta.fileType = v >>> 0;
       else if (meta.expertCount === null && key.endsWith(".expert_count")) meta.expertCount = v >>> 0;
       else if (meta.expertUsedCount === null && key.endsWith(".expert_used_count")) meta.expertUsedCount = v >>> 0;
+      else if (meta.headCountKv === null && key.endsWith(".attention.head_count_kv")) meta.headCountKv = v >>> 0;
+      else if (meta.keyLength === null && key.endsWith(".attention.key_length")) meta.keyLength = v >>> 0;
+      else if (meta.valueLength === null && key.endsWith(".attention.value_length")) meta.valueLength = v >>> 0;
+      else if (meta.nextnPredictLayers === null && key.endsWith(".nextn_predict_layers")) meta.nextnPredictLayers = v >>> 0;
     } else {
       const sz = TSIZE[vt];
       if (!sz || off + sz > head.length) break;
@@ -419,10 +520,12 @@ export async function augmentRouterEngine(
     const rawFile = entry.modelFile ?? null;
     const filePath = rawFile ? resolveModelFilePath(rawFile) : null;
     let blockCount: number | null = null;
+    let ggMeta: GgufMeta | null = null;
     if (filePath) {
       const size = statSize(filePath);
       if (size != null) mm.sizeBytes = size;
-      const meta = await ggufMeta(filePath);
+      ggMeta = await ggufMeta(filePath);
+      const meta = ggMeta;
       // file_type is what the loader itself uses — authoritative over the
       // filename convention; a misnamed file gets its true label.
       const ftQuant = quantFromFileType(meta?.fileType ?? null);
@@ -444,16 +547,31 @@ export async function augmentRouterEngine(
     // 3. backend cmdline via the pid: layer split + context size
     let ngl: number | null = null;
     let ctx: number | null = null;
+    let cacheK: string | null = null;
+    let cacheV: string | null = null;
     if (entry.pid != null) {
       const cl = await readCmdline(entry.pid);
       if (cl) {
         ngl = parseNglFromCmdline(cl);
         ctx = parseCtxFromCmdline(cl);
+        const ct = parseCacheTypesFromCmdline(cl);
+        cacheK = ct.k;
+        cacheV = ct.v;
       }
     }
     if (ctx != null) {
       mm.ctxLen = ctx;
       mm.ctxSource = `backend cmdline --ctx-size (pid ${entry.pid})`;
+    }
+
+    // KV-cache estimate: GGUF attention geometry × runtime ctx × cache quant
+    // from the backend cmdline. Local derivation only — no backend socket is
+    // touched, so the router-first rule survives (provenance rides on the
+    // pill tooltip via kvSource).
+    const kvEst = estimateKvCacheBytes(ggMeta, ctx, cacheK, cacheV);
+    if (kvEst) {
+      mm.kvCacheBytes = kvEst.bytes;
+      mm.kvSource = kvEst.source;
     }
 
     // 4. layer split: cmdline ngl clamped to the GGUF block count; else the
@@ -875,6 +993,9 @@ async function probeLlamaCpp(base: string): Promise<EngineInfo | null> {
             : `--n-gpu-layers ${ngl} of ${blockCount} GGUF blocks`;
       }
     }
+    const ctxLen = (props.default_generation_settings?.n_ctx ?? props.n_ctx ?? null) as number | null;
+    const ct = parseCacheTypesFromCmdline(proc?.cmdline ?? null);
+    const kvEst = estimateKvCacheBytes(meta, ctxLen, ct.k, ct.v);
     models.push({
       name: String(modelPath).split("/").pop() ?? "model",
       sizeBytes,
@@ -885,11 +1006,12 @@ async function probeLlamaCpp(base: string): Promise<EngineInfo | null> {
       moeExperts: meta?.expertCount != null && meta.expertCount > 1 ? meta.expertCount : null,
       moeActive: meta?.expertCount != null && meta.expertCount > 1 ? meta.expertUsedCount : null,
       params: props.model_alias ? String(props.model_alias) : null,
-      ctxLen: props.default_generation_settings?.n_ctx ?? props.n_ctx ?? null, // n_ctx is nested under dgs in current builds
+      ctxLen, // n_ctx is nested under dgs in current builds
       layersGpu,
       layersCpu,
       layersSource,
-      kvCacheBytes: null,
+      kvCacheBytes: kvEst?.bytes ?? null,
+      kvSource: kvEst?.source ?? null,
     });
   }
   // throughput from /metrics (prometheus) if available

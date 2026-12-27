@@ -44,7 +44,7 @@ export function parseRouterStatus(raw: unknown): RouterModelStatus[] {
     const state = typeof b.state === "string" && b.state.length > 0 ? b.state : "unknown";
     // vram_mb is the contract field; tolerate camelCase/short aliases.
     const vram = num(b.vram_mb) ?? num(b.vramMB) ?? num(b.vram);
-    out.push({
+    const entry: RouterModelStatus = {
       id,
       state,
       vramMb: vram,
@@ -54,7 +54,17 @@ export function parseRouterStatus(raw: unknown): RouterModelStatus[] {
       // model_file (router >= 0.4 contract): the GGUF path behind the id —
       // atlas derives sizeBytes + the quant tag from it. Absent -> null.
       modelFile: typeof b.model_file === "string" && b.model_file.trim().length > 0 ? b.model_file.trim() : null,
-    });
+    };
+    // Passive rate fields (router >= 0.4.1): set ONLY when the router reports
+    // them, so older contract shapes stay byte-identical downstream.
+    const rateFields: Array<[keyof RouterModelStatus, number | null]> = [
+      ["tokensSec", num(b.tokens_sec) ?? num(b.tokensSec)],
+      ["lastTokensTs", num(b.last_tokens_ts) ?? num(b.lastTokensTs)],
+      ["tokensTotal", num(b.tokens_total) ?? num(b.tokensTotal)],
+      ["requestsTotal", num(b.requests_total) ?? num(b.requestsTotal)],
+    ];
+    for (const [k, v] of rateFields) if (v != null) (entry as Record<string, unknown>)[k] = v;
+    out.push(entry);
   };
   const fromArray = (arr: unknown[]): void => {
     for (const m of arr) {
@@ -136,7 +146,20 @@ export function routerEngineFromStatus(routerUrl: string, entries: RouterModelSt
     layersGpu: null,
     layersCpu: null,
     kvCacheBytes: null,
+    // Passive decode rate (router >= 0.4.1 tokens_sec) — per model, and the
+    // router resets it on unload, so it never goes stale across releases.
+    tokensSec: m.tokensSec ?? null,
+    tokensSource:
+      m.tokensSec != null
+        ? "llama-router /status tokens_sec — passive measurement from real traffic (resets on model unload)"
+        : null,
   }));
+  // Engine-level rate = the fastest LOADED model's rate (header badge and card
+  // title ride on it). Null when nothing loaded reports one.
+  const fastest = loaded.reduce<RouterModelStatus | null>(
+    (a, m) => (m.tokensSec != null && (a == null || (a.tokensSec ?? -1) < m.tokensSec) ? m : a),
+    null,
+  );
   const anyVram = entries.some((m) => m.vramMb != null);
   return {
     kind: "llama-router",
@@ -145,7 +168,11 @@ export function routerEngineFromStatus(routerUrl: string, entries: RouterModelSt
     models,
     // The tok/s probe fires a completion at a model id the router may not
     // know — it could force a load. The router owns loading; skip probing.
-    tokensSec: null,
+    // Engine-level rate comes from the router's own passive tokens_sec.
+    tokensSec: fastest?.tokensSec ?? null,
+    tokensSource: fastest
+      ? "llama-router /status tokens_sec — fastest loaded model (passive)"
+      : null,
     phase: loaded.length > 0 ? "loaded" : loading ? "loading" : "idle",
     error: null,
     router: {
