@@ -237,7 +237,7 @@ function showNodeError(msg) {
 // schema, ...). The server echoes this back as X-Atlas-UI on /api/layout;
 // if an open tab's JS diverges from the server build, reload it once so
 // stale JS never renders against a mismatched API.
-const UI_VERSION = "2026-12-27.1";
+const UI_VERSION = "2026-12-27.2";
 let uiReloaded = false;
 function checkUiVersion(sv) {
   if (!sv || sv === UI_VERSION || uiReloaded) return;
@@ -272,7 +272,6 @@ function render() {
   particles = [];
   drawTraces();
   for (const c of layout.cards) drawCard(c);
-  drawFooterBar();
   updateHeader();
   if (view === "inference") drawInferencePanel();
 }
@@ -509,8 +508,8 @@ function stat(g, x, y, w, text) {
 
 /** Segmented "defrag-style" model-block bar: 32 cells — the first vramFrac
  * VRAM-colored (accent), the next 20% sand (RAM split), the rest grey (disk).
- * Shared by the layout footer (primary model) AND per-engine model blocks in
- * the inference panel (2026-12-27 fix 4: blocks used to be footer-only). */
+ * Drawn per-engine in the inference panel; the layout-footer copy was removed
+ * 2026-12-27 (blocks live in the engine cards now). */
 function drawBlockStrip(g, x, y, w, h, model, withTips = true) {
   const total = model.sizeBytes || 1;
   const vramFrac = model.vramBytes != null ? Math.min(1, model.vramBytes / total) : 0.6;
@@ -522,20 +521,6 @@ function drawBlockStrip(g, x, y, w, h, model, withTips = true) {
     const r = el("rect", { x: x + i * (bw + 2), y, width: bw, height: h, rx: 3, fill: color, opacity: 0.85 }, g);
     if (withTips) tip(r, `layer block ${i + 1}/${n}\nlives in: ${frac <= vramFrac ? "VRAM" : frac <= vramFrac + 0.2 ? "RAM (split)" : "disk"}`);
   }
-}
-
-function drawFooterBar() {
-  const f = layout.footerBar;
-  const picked = pickEngine();
-  const engine = picked && picked.e;
-  const model = picked && picked.m;
-  const tps = engine && engine.tokensSec ? ` · ${engine.tokensSec.toFixed(1)} tok/s` : "";
-  label(svg, f.x, f.y - 6, model ? `model blocks: ${model.name}${tps}` : "model blocks: (no model loaded)");
-  if (!model) {
-    el("rect", { x: f.x, y: f.y, width: f.w, height: f.h, rx: 6, fill: "none", stroke: "var(--border)", "stroke-dasharray": "4 4" }, svg);
-    return;
-  }
-  drawBlockStrip(svg, f.x, f.y, f.w, f.h, model);
 }
 
 // ---- engine release / wake -------------------------------------------------
@@ -675,7 +660,7 @@ function drawInferencePanel() {
     if (!gmap.has(h)) { const gr = { host: h, engines: [] }; gmap.set(h, gr); groups.push(gr); }
     gmap.get(h).engines.push(e);
   }
-  const y0 = (layout.footerBar?.y ?? layout.height) + 60;
+  const y0 = layout.height + 72; // clears the disk row (footer strip removed 2026-12-27; old anchor was footerBar.y+60)
   const rowH = 18;
   const modelH = 36; // name row + engine-field pill row (cosmetic adjustment 3)
   // Router rows grow the same pill row under LOADED models (2026-12-26):

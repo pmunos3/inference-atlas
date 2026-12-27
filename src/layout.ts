@@ -14,8 +14,6 @@ const CARD_GAP = 14;
 const BUS_GAP = 88; // visible bus channel between top-row cards: room for labeled traces (PCIe/DDR pills)
 const TRACE_BAND_H = 44; // lane space between the top row and the disk row
 const DISK_ROW_H = 120;
-const FOOTER_GAP = 28; // model-blocks label + bar clear the disk-row cards above them (cosmetic adjustment 3)
-const FOOTER_H = 26;
 
 // content metrics — mirror the drawCard geometry in ui.html exactly so cards
 // hug their painted content: no dead space, no clipped overflow.
@@ -219,6 +217,7 @@ export function computeLayout(snap: Snapshot): Layout {
       { active: rMBs > 0.5, speed: Math.min(1, 0.15 + rMBs / 1200) }));
   });
 
-  const footerBar = { x: PAD, y: botY + DISK_ROW_H + FOOTER_GAP, w: innerW, h: FOOTER_H };
-  return { width: LAYOUT_W, height: footerBar.y + footerBar.h + PAD, headerH: HEADER_H, cards, traces, footerBar };
+  // Model-blocks footer strip removed 2026-12-27: the per-engine strips in
+  // the inference panel carry it now (drawBlockStrip in ui.html).
+  return { width: LAYOUT_W, height: botY + DISK_ROW_H + PAD, headerH: HEADER_H, cards, traces };
 }

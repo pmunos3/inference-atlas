@@ -213,5 +213,4 @@ export interface Layout {
   headerH: number;
   cards: CardLayout[];
   traces: TraceLayout[];
-  footerBar: { x: number; y: number; w: number; h: number };
 }
