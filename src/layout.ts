@@ -117,7 +117,11 @@ export function computeLayout(snap: Snapshot): Layout {
   const memH = snap.mem == null ? 60 : CARD_TITLE_H + (hasDimms ? MEM_DIMM_ZONE : MEM_STAT_ZONE);
   const topH = Math.max(leftH, CARD_MIN_H, cpuH, memH);
   const cpuY = topY + Math.max(0, Math.round((topH - cpuH) / 2));
-  const memY = topY + Math.max(0, Math.round((topH - memH) / 2));
+  // v0.6.5 A3: the right column TOP-ALIGNS with the left column — the user's
+  // annotated screenshot ("move this side up to level with left side") retired
+  // band centering for mem. topH still drives cpuY (cpu stays band-centered) and
+  // midY (the DDR trace entry, which mem spans either way).
+  const memY = topY;
 
   let x = PAD;
   if (hasGpus) {
@@ -166,7 +170,11 @@ export function computeLayout(snap: Snapshot): Layout {
   // Row top clears BOTH the top-row trace band and the net card stack.
   const botY = Math.max(
     topY + topH + TRACE_BAND_H,
-    netIfaces.length ? netY + netH + CARD_GAP + TRACE_BAND_H : 0,
+    // v0.6.5 A3: lane zone starts directly below the net card — the user's
+    // "tighten up more (remove space)" annotation. Dropping the CARD_GAP pulls
+    // the disk row up 14px; lane wires still pass 17px below the card edge and
+    // pills keep their 12.5px clearance above the disk row (band unchanged).
+    netIfaces.length ? netY + netH + TRACE_BAND_H : 0,
   );
   const diskCount = Math.max(1, snap.disks.length);
   // align disk cards under the top-row grid when they fit; else adapt equally

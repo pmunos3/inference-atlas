@@ -51,7 +51,14 @@ test("layout: cards are sized to their content (more GPUs => taller pool)", () =
   const poolSmall = small.cards.find((c) => c.id === "gpu-pool")!;
   const poolBig = bigL.cards.find((c) => c.id === "gpu-pool")!;
   expect(poolBig.h).toBeGreaterThan(poolSmall.h);
-  expect(bigL.height).toBeGreaterThan(small.height);
+  // canvas height tracks the pool only when the right column doesn't dominate:
+  // with a net card present, the top-aligned mem+net stack pins botY (A3), so
+  // assert the growth contract on a no-network snapshot instead.
+  const smallNoNet = computeLayout(Object.assign(demoSnapshot(), { network: null }));
+  const bigNoNet = computeLayout(Object.assign(big, { network: null }));
+  expect(bigNoNet.height).toBeGreaterThan(smallNoNet.height);
+  // with the net card, both canvases are pinned by the fixed right column
+  expect(bigL.height).toBe(small.height);
 });
 
 test("layout: every disk gets its own TX/RX lane pair to the CPU", () => {
@@ -144,15 +151,23 @@ test("layout: active trace speed scales with gpu util", () => {
   expect(rx.speed).toBe(pcie.speed);
 });
 
-test("layout: cpu card is content-sized and vertically centered in the band", () => {
+test("layout: cpu stays band-centered while mem top-aligns with the left column (A3)", () => {
   const l = computeLayout(demoSnapshot());
   const cpu = l.cards.find((c) => c.id === "cpu")!;
   const mem = l.cards.find((c) => c.id === "mem")!;
+  const pool = l.cards.find((c) => c.id === "gpu-pool")!;
+  const disp = l.cards.find((c) => c.id === "gpu-display")!;
   // content-sized: shorter than the mem card (both are content-fit now)
   expect(cpu.h).toBeLessThan(mem.h);
-  // vertically centered: equal margins above and below within the band
-  const above = cpu.y - mem.y;
-  const below = mem.y + mem.h - (cpu.y + cpu.h);
+  // A3: the right column top-aligns with the left column — the user's annotated
+  // screenshot ("move this side up to level with left side") retired band centering.
+  expect(mem.y).toBe(pool.y);
+  // cpu remains vertically centered within the band (topY..topY+topH); mirror
+  // layout.ts: topH = max(leftH, CARD_MIN_H=208, cpuH, memH), leftH = pool+14+disp.
+  const leftH = pool.h + 14 + disp.h;
+  const topH = Math.max(leftH, 208, cpu.h, mem.h);
+  const above = cpu.y - pool.y;
+  const below = (pool.y + topH) - (cpu.y + cpu.h);
   expect(Math.abs(above - below)).toBeLessThanOrEqual(1);
 });
 
@@ -184,20 +199,17 @@ test("layout: gpu pool + display cards are content-fit", () => {
   expect(disp.h).toBe(58 + 19 + 14);
 });
 
-test("layout: mem card is content-fit with doubled DIMM tiles and centered", () => {
+test("layout: mem card is content-fit with doubled DIMM tiles and top-aligned (A3)", () => {
   const l = computeLayout(demoSnapshot());
   const mem = l.cards.find((c) => c.id === "mem")!;
-  const cpu = l.cards.find((c) => c.id === "cpu")!;
   // 62 title zone + 68px DIMM tiles (doubled) + 60 label/bar/stat/slack
   expect(mem.h).toBe(62 + 68 + 60);
   // content-fit: shorter than the GPU column band it sits beside
   const pool = l.cards.find((c) => c.id === "gpu-pool")!;
   const disp = l.cards.find((c) => c.id === "gpu-display")!;
   expect(mem.h).toBeLessThan(pool.h + 14 + disp.h);
-  // centered in the band: equal margins relative to the cpu card (±1px)
-  const above = cpu.y - mem.y;
-  const below = mem.y + mem.h - (cpu.y + cpu.h);
-  expect(Math.abs(above - below)).toBeLessThanOrEqual(1);
+  // A3: top-aligned with the left column (was band-centered vs cpu — user annotation)
+  expect(mem.y).toBe(pool.y);
 });
 
 test("layout: display GPU card gets a back trace pair to the cpu", () => {
@@ -247,6 +259,22 @@ test("layout: net card stacks under the DRAM card in the right column", () => {
   expect(netTraces[0].to).toBe("net");
   // canvas contains the net card
   expect(l.height).toBeGreaterThanOrEqual(net!.y + net!.h);
+});
+
+test("layout: A3 — disk row tightens under the net card and lanes pass below it", () => {
+  const l = computeLayout(demoSnapshot());
+  const net = l.cards.find((c) => c.id === "net")!;
+  const diskTop = Math.min(...l.cards.filter((c) => c.kind === "disk").map((c) => c.y));
+  // lane zone starts directly below the net card (CARD_GAP dropped — A3)
+  expect(diskTop).toBe(net.y + net.h + 44); // TRACE_BAND_H
+  // every disk lane's horizontal channel runs below the net card bottom
+  for (const t of l.traces.filter((t) => t.link?.startsWith("trace-disk"))) {
+    const ys = t.d.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
+    expect(ys[3]).toBeGreaterThan(net.y + net.h); // laneMidY ± 5 miter
+    expect(ys[5]).toBeGreaterThan(net.y + net.h);
+  }
+  // canvas height follows the tightened stack
+  expect(l.height).toBe(diskTop + 120 + 16);
 });
 
 test("layout: no net card or stub when the snapshot has no network data", () => {
