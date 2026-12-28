@@ -88,7 +88,12 @@ export async function collectMem(): Promise<MemInfo> {
   // Firmware exports no per-DIMM usage counters; estimate each populated
   // module's share of system-wide usage proportionally to its capacity.
   const popTotalMb = dimms.reduce((s, d) => s + (d.populated && d.sizeMb ? d.sizeMb : 0), 0);
-  const usedMb = Math.max(0, Math.round(((mi.MemTotal ?? 0) - (mi.MemAvailable ?? 0)) / 1024));
+  // v0.6.5 F1: "used" = total − free − buffers − cache (free(1)/GNOME
+  // semantics), matching the UI's used+cached bar. The old total−available
+  // double-counted reclaimable cache against cachedKb (used+cached could
+  // exceed total → clamped bar segment + self-contradicting stat line).
+  // MemAvailable stays availableKb for the "avail" stat.
+  const usedMb = Math.max(0, Math.round(((mi.MemTotal ?? 0) - (mi.MemFree ?? 0) - (mi.Buffers ?? 0) - (mi.Cached ?? 0) - (mi.SReclaimable ?? 0)) / 1024));
   for (const d of dimms) {
     d.usedMb = d.populated && d.sizeMb && popTotalMb > 0 ? Math.round(usedMb * (d.sizeMb / popTotalMb)) : null;
   }

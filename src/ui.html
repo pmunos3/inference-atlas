@@ -293,7 +293,7 @@ function showNodeError(msg) {
 // schema, ...). The server echoes this back as X-Atlas-UI on /api/layout;
 // if an open tab's JS diverges from the server build, reload it once so
 // stale JS never renders against a mismatched API.
-const UI_VERSION = "2026-12-28.3";
+const UI_VERSION = "2026-12-28.4";
 let uiReloaded = false;
 function checkUiVersion(sv) {
   if (!sv || sv === UI_VERSION || uiReloaded) return;
@@ -525,12 +525,15 @@ function drawCard(c) {
         });
         ty += 80;
       }
-      const used = (m.totalKb - m.availableKb) / 1e6;
+      // v0.6.5 F1: free(1) semantics — used excludes cache, so the bar's
+      // used+cached segments never exceed the track and the stat line is
+      // self-consistent (the old total−available double-counted cache).
+      const used = Math.max(0, m.totalKb - m.freeKb - m.buffersKb - m.cachedKb) / 1e6;
       const cached = m.cachedKb / 1e6;
       label(g, c.x + pad, ty, "used / cached / free");
       bar(c.x + pad, ty + 6, innerW, 12, [
         { frac: used / totalGB, color: "var(--accent)", label: "used", tip: `RAM used: ${used.toFixed(1)} GB` },
-        { frac: cached / totalGB, color: "var(--sand)", label: "cached", tip: `cache+buffers: ${cached.toFixed(1)} GB` },
+        { frac: cached / totalGB, color: "var(--sand)", label: "cached", tip: `page cache + reclaimable slab: ${cached.toFixed(1)} GB` },
       ]);
       ty += 30;
       stat(g, c.x + pad, ty, innerW, `${used.toFixed(1)}G used · ${cached.toFixed(1)}G cache · ${(m.availableKb/1e6).toFixed(1)}G avail`);

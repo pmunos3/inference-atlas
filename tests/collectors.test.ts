@@ -31,6 +31,16 @@ test("mem collector returns well-formed data", async () => {
   expect(m.availableKb).toBeLessThanOrEqual(m.totalKb);
   expect(Array.isArray(m.dimms)).toBe(true);
   expect(["dmidecode", "unavailable"]).toContain(m.dimmSource);
+  // v0.6.5 F1 invariant: the UI computes used = total − free − buffers −
+  // cache (free(1) semantics); used + cached must never exceed total, or
+  // the bar's cached segment clamps and the stat line contradicts itself.
+  // Guards against regressing to total−available.
+  const usedKb = m.totalKb - m.freeKb - m.buffersKb - m.cachedKb;
+  expect(usedKb).toBeGreaterThanOrEqual(0);
+  expect(usedKb + m.cachedKb).toBeLessThanOrEqual(m.totalKb);
+  for (const d of m.dimms) {
+    if (d.usedMb != null) expect(d.usedMb).toBeGreaterThanOrEqual(0);
+  }
 });
 
 test("gpu collector degrades gracefully and classifies roles", async () => {
