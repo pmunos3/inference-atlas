@@ -293,7 +293,7 @@ function showNodeError(msg) {
 // schema, ...). The server echoes this back as X-Atlas-UI on /api/layout;
 // if an open tab's JS diverges from the server build, reload it once so
 // stale JS never renders against a mismatched API.
-const UI_VERSION = "2026-12-28.2";
+const UI_VERSION = "2026-12-28.3";
 let uiReloaded = false;
 function checkUiVersion(sv) {
   if (!sv || sv === UI_VERSION || uiReloaded) return;
@@ -567,7 +567,9 @@ function drawCard(c) {
         ? ` · ${n.speedMbps >= 1000 ? (n.speedMbps / 1000) + " Gb" : n.speedMbps + " Mb"} link`
         : "";
       const right = el("text", { x: c.x + pad + innerW, y: ty + 10, "text-anchor": "end", class: "stat-line" }, g);
-      right.textContent = `${up ? "up" : n.state} · ↓ ${fmtRate(n.rxMBs)} · ↑ ${fmtRate(n.txMBs)}${link}`;
+      // column-width card (v0.6.5 A1): link speed lives in the tooltip —
+      // the visible line must fit beside the iface label within 357px
+      right.textContent = `${up ? "up" : n.state} · ↓ ${fmtRate(n.rxMBs)} · ↑ ${fmtRate(n.txMBs)}`;
       tip(right, `${n.name} (${n.type})\nstate ${n.state}${n.carrier ? " · carrier" : " · no carrier"}\nMAC ${n.mac ?? "—"}\ntotals ↓ ${fmtBytesHuman(n.rxBytes)} · ↑ ${fmtBytesHuman(n.txBytes)}${link}`);
       const scaleMBs = n.speedMbps != null ? Math.max(1, n.speedMbps / 8) : 12.5;
       bar(c.x + pad, ty + 15, innerW, 4, [{

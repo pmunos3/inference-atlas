@@ -224,21 +224,28 @@ test("layout: display GPU card gets a back trace pair to the cpu", () => {
   const rxNums = rx.d.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
   expect(rxNums[rxNums.length - 1]).not.toBe(entryY);
 });
-test("layout: net card + uplink stub pair appear when the snapshot has network interfaces", () => {
+test("layout: net card stacks under the DRAM card in the right column", () => {
   const snap = demoSnapshot(); // demo includes wifi + eth ifaces
   const l = computeLayout(snap);
   const net = l.cards.find((c) => c.id === "net");
+  const mem = l.cards.find((c) => c.id === "mem")!;
   expect(net).toBeTruthy();
   expect(net!.kind).toBe("net");
-  // sits below the disk row
-  const diskBottom = Math.max(...l.cards.filter((c) => c.kind === "disk").map((c) => c.y + c.h));
-  expect(net!.y).toBeGreaterThan(diskBottom);
-  // uplink stub pair: tx + rx wires, cpu→net tooltip semantics
+  // v0.6.5 A1: column-width card under mem (opposite the display card),
+  // not a full-width strip below the disk row
+  expect(net!.x).toBe(mem.x);
+  expect(net!.w).toBe(mem.w);
+  expect(net!.w).toBeLessThan(l.width);
+  expect(net!.y).toBe(mem.y + mem.h + 14); // CARD_GAP below the mem card
+  // the disk row shifts below the net card — no collision with disk-2's cell
+  const diskTop = Math.min(...l.cards.filter((c) => c.kind === "disk").map((c) => c.y));
+  expect(diskTop).toBeGreaterThanOrEqual(net!.y + net!.h);
+  // routed cpu→net link pair (replaces the old uplink stub)
   const netTraces = l.traces.filter((t) => t.link === "trace-net");
   expect(netTraces.length).toBe(2);
   expect(netTraces[0].from).toBe("cpu");
   expect(netTraces[0].to).toBe("net");
-  // canvas grows to contain the net row
+  // canvas contains the net card
   expect(l.height).toBeGreaterThanOrEqual(net!.y + net!.h);
 });
 

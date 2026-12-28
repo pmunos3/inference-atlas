@@ -86,13 +86,14 @@ mode recolors everything from your live `colors.toml` (gpuwatch-style).
   time) and republishes `tokens_sec` in `/status`, so tok/s badges stay
   live for traffic that bypasses atlas's own probes — direct clients,
   other agents, streaming sessions. See [Config](#config).
-- **Network visibility:** a Network card below the disk row lists every
-  physical ethernet and wireless interface (virtual devices like docker0,
-  tailscale0, veth* are excluded), with live ↓rx/↑tx MB/s from sysfs counter
-  deltas, link state + carrier, link speed, and cumulative totals in
-  tooltips. rx/tx bars scale to the negotiated link speed. A small TX/RX
-  uplink stub above the card lights up with measured traffic — same wire
-  language as the bus lanes.
+- **Network visibility:** a Network card stacked under the DRAM card (right
+  column, opposite the display card) lists every physical ethernet and
+  wireless interface (virtual devices like docker0, tailscale0, veth* are
+  excluded), with live ↓rx/↑tx MB/s from sysfs counter deltas, link state +
+  carrier, link speed, and cumulative totals in tooltips. rx/tx bars scale
+  to the negotiated link speed. A routed TX/RX link pair connects the card
+  to the CPU through the bus channel and lights up with measured traffic —
+  same wire language as the bus lanes.
 - **About dialog:** press `A` (or open `/#about`) for the gpuwatch-style
   version modal: app icon, app version (baked from `package.json` at build
   time), UI build stamp, and a direct link into the settings panel.

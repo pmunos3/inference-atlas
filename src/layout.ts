@@ -30,7 +30,6 @@ const MEM_DIMM_ZONE = DIMM_TILE_H + 60; // tiles + label/bar/stat/slack below th
 const MEM_STAT_ZONE = 48; // label + bar + stat + slack when there are no DIMM tiles
 const NET_ROW_H = 40; // one network interface row: label + rx/tx bars + slack
 const NET_ROW_TAIL = 20; // painted bottom below the last net row
-const NET_TRACE_BAND = 64; // reserved band above the net card for its uplink stub
 
 const TRACE_OFFSET = 5; // perpendicular separation of a link's TX/RX wire pair (px)
 
@@ -149,8 +148,26 @@ export function computeLayout(snap: Snapshot): Layout {
   const memX = cpuX + colW + BUS_GAP;
   cards.push({ id: "mem", kind: "mem", x: memX, y: memY, w: colW, h: memH, ref: 0 });
 
+  // --- net card: column-width card stacked under the DRAM card -------------
+  // v0.6.5 A1: relocated from the full-width strip below the disk row into
+  // the right column under mem — opposite the display card, uniform with
+  // the other column cards. Its presence shifts the disk row down (botY
+  // below) so the card never collides with disk-2's cell.
+  const netIfaces = snap.network ?? [];
+  const netH = netIfaces.length
+    ? CARD_TITLE_H + netIfaces.length * NET_ROW_H + NET_ROW_TAIL + CARD_PADDING
+    : 0;
+  const netY = netIfaces.length ? memY + memH + CARD_GAP : 0;
+  if (netIfaces.length) {
+    cards.push({ id: "net", kind: "net", x: memX, y: netY, w: colW, h: netH, ref: -1 });
+  }
+
   // --- disk row: one card per storage device -------------------------------
-  const botY = topY + topH + TRACE_BAND_H;
+  // Row top clears BOTH the top-row trace band and the net card stack.
+  const botY = Math.max(
+    topY + topH + TRACE_BAND_H,
+    netIfaces.length ? netY + netH + CARD_GAP + TRACE_BAND_H : 0,
+  );
   const diskCount = Math.max(1, snap.disks.length);
   // align disk cards under the top-row grid when they fit; else adapt equally
   const disksFit = diskCount * colW + (diskCount - 1) * BUS_GAP <= innerW;
@@ -161,18 +178,6 @@ export function computeLayout(snap: Snapshot): Layout {
   });
   if (snap.disks.length === 0) {
     cards.push({ id: "disk-0", kind: "disk", x: PAD, y: botY, w: innerW, h: DISK_ROW_H, ref: -1 });
-  }
-
-  // --- net row: one wide card, one row per physical interface --------------
-  // Sits below the disk row with NET_TRACE_BAND of clear space above it for
-  // the uplink stub pair (the NIC is not on the CPU bus lanes).
-  const netIfaces = snap.network ?? [];
-  const netH = netIfaces.length
-    ? CARD_TITLE_H + netIfaces.length * NET_ROW_H + NET_ROW_TAIL + CARD_PADDING
-    : 0;
-  const netY = netIfaces.length ? botY + DISK_ROW_H + CARD_GAP + NET_TRACE_BAND : 0;
-  if (netIfaces.length) {
-    cards.push({ id: "net", kind: "net", x: PAD, y: netY, w: innerW, h: netH, ref: -1 });
   }
 
   // --- traces: one TX/RX wire pair per link --------------------------------
@@ -211,7 +216,9 @@ export function computeLayout(snap: Snapshot): Layout {
 
   // one lane per storage device: CPU bottom edge -> down -> across -> disk top
   const cpuBottom = cpuCard.y + cpuCard.h;
-  const laneMidY = topY + topH + TRACE_BAND_H / 2;
+  // lane channel sits TRACE_BAND_H/2 above the disk row — below the net
+  // card when one shifted the row down, so lanes pass under it, never through
+  const laneMidY = botY - TRACE_BAND_H / 2;
   const diskCards = cards.filter((c) => c.kind === "disk");
   const nLanes = Math.max(1, diskCards.length);
   diskCards.forEach((dc, i) => {
@@ -233,13 +240,15 @@ export function computeLayout(snap: Snapshot): Layout {
   });
 
   if (netIfaces.length) {
-    // Uplink stub: TX/RX wire pair rising from the net card's top edge into
-    // the reserved band — a port indicator, not a routed lane. from/to stay
-    // cpu→net for the tooltip's data-path semantics. The base path runs
-    // card-edge → up, so tx dots (dir +1) flow away from the card (transmit)
-    // and rx dots flow back in (receive).
+    // v0.6.5 A1: a real cpu→net link pair (replaces the old uplink stub).
+    // Routed through the cpu↔mem bus channel: out of the cpu's right edge
+    // below the DDR trace, down the channel gap, into the net card's left
+    // edge — no wire crosses a card. tx dots flow cpu→net (transmit), rx
+    // dots flow back in (receive) — same wire language as the bus lanes.
     const netCard = cards.find((c) => c.id === "net")!;
-    const cx = netCard.x + 80;
+    const chX = netCard.x - BUS_GAP / 2; // bus-channel centre, cpu↔mem gap
+    const exitY = cpuCard.y + cpuCard.h - 12; // below the DDR midline
+    const entryY = netCard.y + Math.round(netCard.h / 2);
     const scaleMBs = Math.max(
       12.5,
       ...netIfaces.map((n) => (n.speedMbps != null ? n.speedMbps / 8 : 0)),
@@ -247,7 +256,7 @@ export function computeLayout(snap: Snapshot): Layout {
     const maxTx = Math.max(0, ...netIfaces.map((n) => n.txMBs ?? 0));
     const maxRx = Math.max(0, ...netIfaces.map((n) => n.rxMBs ?? 0));
     traces.push(...tracePair("trace-net", "cpu", "net", "NET",
-      `M ${cx} ${netCard.y - 8} L ${cx} ${netCard.y - NET_TRACE_BAND + 10}`, "#8A8578",
+      `M ${cpuCard.x + cpuCard.w} ${exitY} L ${chX} ${exitY} L ${chX} ${entryY} L ${netCard.x} ${entryY}`, "#8A8578",
       { active: maxTx > 0.05, speed: Math.min(1, 0.15 + maxTx / scaleMBs) },
       { active: maxRx > 0.05, speed: Math.min(1, 0.15 + maxRx / scaleMBs) }));
   }
