@@ -22,9 +22,43 @@ export const NVMI_QUERY = [
 // display_active is unknown (headless X config, missing field, AMD/Intel).
 const DISPLAY_NAME_RE = /\b(quadro|rtx a\d|radeon pro|uhd|hd graphics|iris|vega)\b|\bt\d{3}\b/i;
 
-/** Classify a GPU: display-driving or display-class name => "display", else "inference". */
-export function gpuRole(name: string, displayActive: boolean | null, extraDisplayNames: string[] = []): GpuRole {
+// AMD PCI device ids whose ASIC predates HIP — never an LLM workload, even
+// headless. Identity is a hardware id, not a marketing string: "Radeon RX
+// 550" matches no display-class regex but is Polaris 12 (0x699f), the b550
+// display card. Mirrors inference-atlas-probe's _EXCLUDED_DEVICE_IDS
+// (github.com/pmunos3/inference-atlas-probe, src/inference_atlas/amd.py);
+// keep the two lists in sync when ROCm drops/adds families.
+const AMD_DISPLAY_CLASS_DEVICE_IDS = new Set([
+  "67df", // Polaris 10 (RX 480/580)
+  "67ef", // Polaris 11 (RX 460/560)
+  "699f", // Polaris 12 (RX 540/550) — b550's display card
+  "6981", // WX 3200 (Polaris 12)
+  "67b0", "67b1", // Hawaii
+  "6939", "6938", // Tonga
+  "7300", // Fiji
+]);
+
+/** Read a sysfs numeric file; null when missing/unreadable/non-numeric. */
+function readSysfsNumber(path: string): number | null {
+  try {
+    const n = Number(readFileSync(path, "utf8").trim());
+    return Number.isFinite(n) ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Classify a GPU: display-driving or display-class name => "display", else "inference".
+ *  pciDeviceId (hex, no 0x) wins over the name regex for AMD: hardware identity,
+ *  not marketing strings (see AMD_DISPLAY_CLASS_DEVICE_IDS). */
+export function gpuRole(
+  name: string,
+  displayActive: boolean | null,
+  extraDisplayNames: string[] = [],
+  pciDeviceId: string | null = null,
+): GpuRole {
   if (displayActive === true) return "display";
+  if (pciDeviceId !== null && AMD_DISPLAY_CLASS_DEVICE_IDS.has(pciDeviceId.toLowerCase().replace(/^0x/, ""))) return "display";
   const lower = name.toLowerCase();
   if (extraDisplayNames.some((p) => p.length > 0 && lower.includes(p.toLowerCase()))) return "display";
   if (DISPLAY_NAME_RE.test(name)) return "display";
@@ -78,6 +112,36 @@ function nvidiaGpus(extraDisplayNames: string[] = []): GpuInfo[] {
   }
 }
 
+/** True when any connector of this DRM card reports a connected monitor.
+ *  sysfs truth beats the name regex for "is this the display GPU". */
+function cardHasConnectedDisplay(cardNum: string): boolean | null {
+  try {
+    for (const entry of readdirSync(`/sys/class/drm`)) {
+      if (!entry.startsWith(`card${cardNum}-`)) continue;
+      try {
+        if (readFileSync(`/sys/class/drm/${entry}/status`, "utf8").trim() === "connected") return true;
+      } catch {
+        continue; // no status file on this connector
+      }
+    }
+    return false; // card exists with connectors, none connected
+  } catch {
+    return null; // card dir unreadable — unknown
+  }
+}
+
+/** First hwmon dir under the card's device (amdgpu exposes device/hwmon/hwmonN). */
+function hwmonDir(devPath: string): string | null {
+  try {
+    for (const e of readdirSync(`${devPath}/hwmon`)) {
+      if (e.startsWith("hwmon")) return `${devPath}/hwmon/${e}`;
+    }
+  } catch {
+    // fall through
+  }
+  return null;
+}
+
 function amdGpus(extraDisplayNames: string[] = []): GpuInfo[] {
   const out: GpuInfo[] = [];
   try {
@@ -86,14 +150,7 @@ function amdGpus(extraDisplayNames: string[] = []): GpuInfo[] {
       if (!m) continue;
       const dev = `/sys/class/drm/card${m[1]}/device`;
       if (!existsSync(`${dev}/mem_info_vram_total`)) continue; // not amdgpu
-      const read = (p: string): number | null => {
-        try {
-          const n = Number(readFileSync(`${dev}/${p}`, "utf8").trim());
-          return Number.isFinite(n) ? n : null;
-        } catch {
-          return null;
-        }
-      };
+      const read = (p: string): number | null => readSysfsNumber(`${dev}/${p}`);
       const total = read("mem_info_vram_total");
       const used = read("mem_info_vram_used");
       let name = "AMD GPU";
@@ -102,6 +159,19 @@ function amdGpus(extraDisplayNames: string[] = []): GpuInfo[] {
       } catch {
         // product_name may not exist; keep generic
       }
+      // PCI device id (hex, no 0x) — hardware identity for role classification.
+      let pciDeviceId: string | null = null;
+      try {
+        pciDeviceId = readFileSync(`${dev}/device`, "utf8").trim().replace(/^0x/i, "").toLowerCase();
+      } catch {
+        // unreadable — fall back to name-based classification
+      }
+      // hwmon temp/power (mirrors inference-atlas-probe: temp1_input is
+      // milli-C, power1_average preferred else power1_input in microwatts).
+      const hw = hwmonDir(dev);
+      const tempRaw = hw ? readSysfsNumber(`${hw}/temp1_input`) : null;
+      const powerRaw = (hw && readSysfsNumber(`${hw}/power1_average`)) ?? (hw ? readSysfsNumber(`${hw}/power1_input`) : null);
+      const displayActive = cardHasConnectedDisplay(m[1]);
       out.push({
         index: Number(m[1]),
         vendor: "amd",
@@ -109,13 +179,13 @@ function amdGpus(extraDisplayNames: string[] = []): GpuInfo[] {
         vramTotalMb: total !== null ? Math.round(total / 1024 / 1024) : null,
         vramUsedMb: used !== null ? Math.round(used / 1024 / 1024) : null,
         utilPct: read("gpu_busy_percent"),
-        tempC: null,
-        powerDrawW: null,
+        tempC: tempRaw !== null ? Math.round(tempRaw) / 1000 : null,
+        powerDrawW: powerRaw !== null ? Math.round(powerRaw) / 1e6 : null,
         powerLimitW: null,
         pcieGen: null,
         pcieWidth: null,
-        displayActive: null,
-        role: gpuRole(name, null, extraDisplayNames),
+        displayActive,
+        role: gpuRole(name, displayActive, extraDisplayNames, pciDeviceId),
       });
     }
   } catch {
@@ -125,7 +195,10 @@ function amdGpus(extraDisplayNames: string[] = []): GpuInfo[] {
 }
 
 export async function collectGpus(extraDisplayNames: string[] = []): Promise<GpuInfo[]> {
+  // Mixed-vendor hosts: report BOTH vendors. The old early-return on any
+  // NVIDIA GPU hid the AMD display card on hosts like b550 (3x RTX 3060 +
+  // RX 550 LP driving the monitor).
   const nv = nvidiaGpus(extraDisplayNames);
-  if (nv.length > 0) return nv;
-  return amdGpus(extraDisplayNames);
+  const amd = amdGpus(extraDisplayNames);
+  return [...nv, ...amd];
 }

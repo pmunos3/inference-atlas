@@ -53,6 +53,22 @@ test("gpuRole: display_active wins, display-class names are OS-only", () => {
   expect(gpuRole("NVIDIA GeForce RTX 3060", null, ["3060"])).toBe("display"); // explicit override
 });
 
+test("gpuRole: AMD PCI device id beats the name regex (pre-HIP ASICs)", () => {
+  // "Radeon RX 550" matches no display-class name regex — but 0x699f is
+  // Polaris 12, the b550 display card. Hardware id wins (mirrors the
+  // inference-atlas-probe excluded-ASIC list).
+  expect(gpuRole("Radeon RX 550", null, [], "699f")).toBe("display");
+  expect(gpuRole("AMD Radeon RX 580", null, [], "67df")).toBe("display"); // Polaris 10
+  expect(gpuRole("Radeon RX 550", null, [], "0X699F")).toBe("display"); // case + 0x normalized upstream
+  // Non-excluded ASICs stay inference even with a name that looks displayy.
+  expect(gpuRole("Radeon RX 7900 XTX", null, [], "744c")).toBe("inference");
+  // Null device id (unreadable sysfs) falls back to name behavior — unchanged.
+  expect(gpuRole("Radeon RX 550", null)).toBe("inference");
+  expect(gpuRole("AMD Radeon Pro W6800", null, [], "73A0")).toBe("display"); // name regex still applies
+  // display_active still outranks everything.
+  expect(gpuRole("Radeon RX 7900 XTX", true, [], "744c")).toBe("display");
+});
+
 test("storage collector returns well-formed disks", async () => {
   const disks = await collectDisks(["~/.ollama/models"]);
   expect(Array.isArray(disks)).toBe(true);
