@@ -48,6 +48,14 @@ function readSysfsNumber(path: string): number | null {
   }
 }
 
+/** hwmon unit conversions (mirrors inference-atlas-probe). Exported for tests. */
+export function milliCelsiusToCelsius(milliC: number): number {
+  return Math.round(milliC) / 1000;
+}
+export function microWattsToWatts(microW: number): number {
+  return Math.round(microW) / 1e6;
+}
+
 /** Classify a GPU: display-driving or display-class name => "display", else "inference".
  *  pciDeviceId (hex, no 0x) wins over the name regex for AMD: hardware identity,
  *  not marketing strings (see AMD_DISPLAY_CLASS_DEVICE_IDS). */
@@ -113,18 +121,24 @@ function nvidiaGpus(extraDisplayNames: string[] = []): GpuInfo[] {
 }
 
 /** True when any connector of this DRM card reports a connected monitor.
- *  sysfs truth beats the name regex for "is this the display GPU". */
+ *  sysfs truth beats the name regex for "is this the display GPU".
+ *  Returns null when the card has NO connector entries at all (state
+ *  genuinely unknown); false only when connectors exist and none is
+ *  connected. Downstream gpuRole treats both identically (only `true`
+ *  short-circuits), but the UI can distinguish unknown from no. */
 function cardHasConnectedDisplay(cardNum: string): boolean | null {
   try {
+    let seen = 0;
     for (const entry of readdirSync(`/sys/class/drm`)) {
       if (!entry.startsWith(`card${cardNum}-`)) continue;
+      seen++;
       try {
         if (readFileSync(`/sys/class/drm/${entry}/status`, "utf8").trim() === "connected") return true;
       } catch {
         continue; // no status file on this connector
       }
     }
-    return false; // card exists with connectors, none connected
+    return seen > 0 ? false : null;
   } catch {
     return null; // card dir unreadable — unknown
   }
@@ -179,8 +193,8 @@ function amdGpus(extraDisplayNames: string[] = []): GpuInfo[] {
         vramTotalMb: total !== null ? Math.round(total / 1024 / 1024) : null,
         vramUsedMb: used !== null ? Math.round(used / 1024 / 1024) : null,
         utilPct: read("gpu_busy_percent"),
-        tempC: tempRaw !== null ? Math.round(tempRaw) / 1000 : null,
-        powerDrawW: powerRaw !== null ? Math.round(powerRaw) / 1e6 : null,
+        tempC: tempRaw !== null ? milliCelsiusToCelsius(tempRaw) : null,
+        powerDrawW: powerRaw !== null ? microWattsToWatts(powerRaw) : null,
         powerLimitW: null,
         pcieGen: null,
         pcieWidth: null,

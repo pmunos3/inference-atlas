@@ -348,6 +348,9 @@ function bar(x, y, w, h, segments) {
 }
 
 function gpuRole(g) {
+  // Fallback only — the server (collectors/gpu.ts) always sets g.role and is
+  // the source of truth (PCI device-id list + name regex + connector status).
+  // This client-side regex is stale by design; keep it minimal, don't extend.
   return g.role ?? (/quadro|t400|uhd|iris|vega/i.test(g.name) ? "display" : "inference");
 }
 

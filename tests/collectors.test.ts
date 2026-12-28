@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test";
 import { collectCpu, raplDeltaWatts, isPackageZoneName } from "../src/collectors/cpu";
 import { collectMem } from "../src/collectors/memory";
-import { collectGpus, gpuRole } from "../src/collectors/gpu";
+import { collectGpus, gpuRole, parseNvidiaSmi, milliCelsiusToCelsius, microWattsToWatts } from "../src/collectors/gpu.ts";
 import { collectDisks } from "../src/collectors/storage";
 
 // These tests run on a real Linux host; they assert well-formedness,
@@ -67,6 +67,15 @@ test("gpuRole: AMD PCI device id beats the name regex (pre-HIP ASICs)", () => {
   expect(gpuRole("AMD Radeon Pro W6800", null, [], "73A0")).toBe("display"); // name regex still applies
   // display_active still outranks everything.
   expect(gpuRole("Radeon RX 7900 XTX", true, [], "744c")).toBe("display");
+});
+
+test("hwmon unit conversions match probe math (temp1_input m°C, power µW)", () => {
+  // Live b550 card4 values from the 2026-12-27 smoke.
+  expect(milliCelsiusToCelsius(34123)).toBe(34.123);
+  expect(milliCelsiusToCelsius(51000)).toBe(51);
+  expect(microWattsToWatts(4293000)).toBe(4.293);
+  expect(microWattsToWatts(16148000)).toBe(16.148);
+  expect(microWattsToWatts(0)).toBe(0); // valid 0 draw stays 0, not null-ish
 });
 
 test("storage collector returns well-formed disks", async () => {

@@ -3,6 +3,9 @@
 export type GpuRole = "inference" | "display";
 
 export interface GpuInfo {
+  /** Vendor-local identifier, NOT a cross-vendor UID: the nvidia-smi index
+   *  for NVIDIA rows, the DRM card number for AMD rows. Can collide across
+   *  vendors on a mixed host; no consumer keys off it (review 636fe58). */
   index: number;
   vendor: "nvidia" | "amd" | "intel" | "unknown";
   name: string;
