@@ -10,11 +10,17 @@ import { demoSnapshot } from "./demo";
 import { computeLayout } from "./layout";
 import { loadOmarchyTheme, omarchyPalette } from "./theme";
 import UI_HTML from "./ui.html" with { type: "text" };
+import APP_ICON_SVG from "../share/inference-atlas.svg" with { type: "text" };
+import pkg from "../package.json";
 
 // UI version = the UI_VERSION constant inside ui.html (single source of
 // truth). Sent as X-Atlas-UI on /api/layout so already-open tabs can detect
 // stale JS and self-reload once when the server build changes.
 const UI_VERSION = UI_HTML.match(/UI_VERSION = "([^"]+)"/)?.[1] ?? "unknown";
+/** App version (package.json at build time; PKGBUILD pkgver mirrors it).
+ *  Served on /api/about so the UI's about popup never drifts from the
+ *  packaged release. */
+const APP_VERSION: string = (pkg as { version?: string }).version ?? "unknown";
 const layoutResponse = (obj: unknown) =>
   new Response(JSON.stringify(obj), {
     headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Atlas-UI": UI_VERSION },
@@ -292,6 +298,14 @@ export function startServer(cfg: AtlasConfig = loadConfig()): ServerHandles {
         else if (req.method === "DELETE") demoOverride = false;
         else return new Response("method not allowed", { status: 405 });
         return Response.json({ demo: effectiveDemo() });
+      }
+      if (url.pathname === "/api/about") {
+        return Response.json({ appVersion: APP_VERSION, uiVersion: UI_VERSION });
+      }
+      if (url.pathname === "/app-icon.svg") {
+        return new Response(APP_ICON_SVG, {
+          headers: { "Content-Type": "image/svg+xml; charset=utf-8", "Cache-Control": "no-store" },
+        });
       }
       if (url.pathname === "/") {
         return new Response(UI_HTML, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });

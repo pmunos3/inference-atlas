@@ -89,6 +89,34 @@
   #set-status { font-family: var(--mono); font-size: 11px; color: var(--muted); min-height: 16px; margin-top: 6px; }
   #set-info { font-family: var(--mono); font-size: 11px; color: var(--muted); word-break: break-all; }
   .set-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; }
+  /* ---- about popup (gpuwatch-style; server is version source) ---- */
+  #about-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.35); display: none; z-index: 30; }
+  #about-panel {
+    position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%);
+    width: 440px; max-width: 92vw; display: none; z-index: 31;
+    background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+    padding: 20px 22px; box-shadow: 0 12px 40px rgba(0,0,0,0.25);
+  }
+  #about-panel h2 { font-family: var(--serif); font-size: 17px; font-weight: 600; margin-bottom: 2px; }
+  .about-head { display: flex; gap: 14px; align-items: center; margin-bottom: 10px; }
+  .about-head img { border-radius: 12px; flex: 0 0 auto; }
+  .about-sub { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .about-desc { color: var(--muted); font-size: 12px; line-height: 1.5; margin-bottom: 12px; }
+  .about-grid {
+    display: grid; grid-template-columns: 92px 1fr; gap: 4px 10px; font-size: 12px;
+    border-top: 1px solid var(--border); padding-top: 12px; margin-bottom: 4px;
+  }
+  .about-grid .k { color: var(--muted); font-family: var(--mono); font-size: 11px; }
+  .about-grid .v { word-break: break-all; }
+  .about-grid a { color: var(--accent); }
+  #about-panel button {
+    background: var(--card); color: var(--text); border: 1px solid var(--border);
+    border-radius: 10px; padding: 5px 12px; font-family: var(--sans); font-size: 12px; cursor: pointer;
+    transition: all 200ms ease-in-out;
+  }
+  #about-panel button:hover { border-color: var(--accent); }
+  #about-panel button.active { background: var(--accent); color: #FFFDF9; border-color: var(--accent); }
+  .ver-pill { font-family: var(--mono); letter-spacing: 0.02em; }
 </style>
 </head>
 <body>
@@ -106,6 +134,7 @@
     <button id="btn-demo" title="Simulation mode">demo</button>
     <button id="btn-export" title="Download snapshot JSON">export</button>
     <button id="btn-settings" title="Settings (hotkey S)">settings</button>
+    <button id="btn-about" class="ver-pill" title="About (hotkey A)">about</button>
   </div>
 </header>
 <div class="legend" id="legend">
@@ -119,7 +148,7 @@
 <div id="settings-overlay"></div>
 <div id="settings-panel">
   <h2>Settings</h2>
-  <div class="set-hint">hotkeys: S settings · T theme · D demo · R release/wake · 1/2 views · [ ] nodes · E export · Esc close</div>
+  <div class="set-hint">hotkeys: S settings · A about · T theme · D demo · R release/wake · 1/2 views · [ ] nodes · E export · Esc close</div>
   <div class="set-row"><label for="set-theme">theme</label>
     <select id="set-theme"><option value="claude">claude</option><option value="omarchy">omarchy</option><option value="dark">dark</option><option value="auto">auto</option></select></div>
   <div class="set-row"><label for="set-demo">demo mode</label><input type="checkbox" id="set-demo" style="flex:0 0 auto;width:16px"></div>
@@ -138,6 +167,24 @@
     <button id="btn-set-cancel" type="button">cancel</button>
     <button id="btn-set-save" type="button" class="active">save</button>
   </div>
+</div>
+<div id="about-overlay"></div>
+<div id="about-panel">
+  <div class="about-head">
+    <img src="/app-icon.svg" alt="" width="64" height="64">
+    <div>
+      <h2>Inference Atlas</h2>
+      <div class="about-sub" id="about-ver">…</div>
+    </div>
+  </div>
+  <p class="about-desc">Live hardware + LLM inference visualization for Omarchy (Claude design language). Stylized motherboard map with CPU/DRAM/GPU/storage telemetry, engine and model tracking, measured tok/s rates.</p>
+  <div class="about-grid">
+    <span class="k">author</span><span class="v">omega23gamma</span>
+    <span class="k">project</span><span class="v"><a href="https://github.com/pmunos3/inference-atlas" target="_blank" rel="noopener">github.com/pmunos3/inference-atlas</a></span>
+    <span class="k">license</span><span class="v">MIT</span>
+    <span class="k">built with</span><span class="v">Bun · TypeScript</span>
+  </div>
+  <div class="set-actions"><button id="btn-about-close" type="button" class="active">close</button></div>
 </div>
 
 <script>
@@ -237,7 +284,7 @@ function showNodeError(msg) {
 // schema, ...). The server echoes this back as X-Atlas-UI on /api/layout;
 // if an open tab's JS diverges from the server build, reload it once so
 // stale JS never renders against a mismatched API.
-const UI_VERSION = "2026-12-27.3";
+const UI_VERSION = "2026-12-28.1";
 let uiReloaded = false;
 function checkUiVersion(sv) {
   if (!sv || sv === UI_VERSION || uiReloaded) return;
@@ -1005,6 +1052,30 @@ document.getElementById("btn-set-cancel").onclick = closeSettings;
 document.getElementById("btn-set-save").onclick = saveSettings;
 document.getElementById("settings-overlay").onclick = closeSettings;
 
+// ---- about popup (version source: server /api/about; icon: /app-icon.svg) ----
+function aboutVisible() { return document.getElementById("about-panel").style.display === "block"; }
+async function openAbout() {
+  let ver = "";
+  try {
+    const a = await fetch("/api/about").then(r => r.json());
+    ver = "v" + (a.appVersion || "?") + " · ui " + (a.uiVersion || "?");
+  } catch {}
+  document.getElementById("about-ver").textContent = ver;
+  document.getElementById("about-overlay").style.display = "block";
+  document.getElementById("about-panel").style.display = "block";
+}
+function closeAbout() {
+  document.getElementById("about-overlay").style.display = "none";
+  document.getElementById("about-panel").style.display = "none";
+}
+document.getElementById("btn-about").onclick = openAbout;
+document.getElementById("btn-about-close").onclick = closeAbout;
+document.getElementById("about-overlay").onclick = closeAbout;
+// header pill reflects the packaged app version once known (stays "about" on failure)
+fetch("/api/about").then(r => r.json()).then(a => {
+  if (a && a.appVersion) document.getElementById("btn-about").textContent = "v" + a.appVersion;
+}).catch(() => {});
+
 // ---- hotkeys ----
 function cycleNode(dir) {
   const ids = ["local", ...nodeList.filter(n => !n.local).map(n => n.id)];
@@ -1020,8 +1091,9 @@ document.addEventListener("keydown", (ev) => {
   }
   if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
   const k = ev.key.toLowerCase();
-  if (k === "escape") { if (settingsVisible()) closeSettings(); return; }
-  if (settingsVisible()) return; // panel owns its keys while open
+  if (k === "escape") { if (aboutVisible()) { closeAbout(); return; } if (settingsVisible()) closeSettings(); return; }
+  if (k === "a") { if (aboutVisible()) closeAbout(); else openAbout(); return; }
+  if (settingsVisible() || aboutVisible()) return; // panels own their keys while open
   if (k === "s" || k === ",") openSettings();
   else if (k === "t") document.getElementById("btn-theme").click();
   else if (k === "d") document.getElementById("btn-demo").click();
@@ -1039,6 +1111,8 @@ document.addEventListener("keydown", (ev) => {
 });
 
 setInterval(refresh, 1000);
+// deep link: /#about opens the about popup on load (also used for headless verification)
+if (location.hash === "#about") openAbout();
 </script>
 </body>
 </html>
