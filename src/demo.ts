@@ -159,5 +159,31 @@ export function demoSnapshot(): Snapshot {
         },
       },
     ],
+    network: [
+      {
+        name: "wlp5s0",
+        type: "wifi",
+        state: "up",
+        carrier: true,
+        mac: "3c:2d:b0:1f:2a:44",
+        speedMbps: null,
+        rxBytes: 812345678901,
+        txBytes: 203456789012,
+        rxMBs: Math.round((wave(7000, 1) * 40 + 1) * 10) / 10,
+        txMBs: Math.round((wave(5000, 2) * 9 + 0.4) * 10) / 10,
+      },
+      {
+        name: "enp9s0",
+        type: "eth",
+        state: "down",
+        carrier: false,
+        mac: "9c:3a:af:88:01:2e",
+        speedMbps: 1000,
+        rxBytes: 4512889001,
+        txBytes: 1204338771,
+        rxMBs: null,
+        txMBs: null,
+      },
+    ],
   };
 }

@@ -215,6 +215,15 @@ function fmtKvBytes(bytes) {
   const mb = bytes / 1e6;
   return mb >= 1000 ? (mb / 1000).toFixed(1) + " GB" : mb >= 1 ? mb.toFixed(0) + " MB" : (bytes / 1e3).toFixed(0) + " kB";
 }
+function fmtRate(mb) {
+  if (mb == null) return "—";
+  return mb >= 1 ? mb.toFixed(1) + " MB/s" : Math.round(mb * 1000) + " kB/s";
+}
+function fmtBytesHuman(b) {
+  if (b == null) return "—";
+  const gb = b / 1e9;
+  return gb >= 1000 ? (gb / 1000).toFixed(2) + " TB" : gb >= 1 ? gb.toFixed(1) + " GB" : (b / 1e6).toFixed(0) + " MB";
+}
 function shortGpuName(n) {
   return String(n).replace(/^NVIDIA GeForce /, "").replace(/^NVIDIA /, "").replace(" (demo)", "");
 }
@@ -284,7 +293,7 @@ function showNodeError(msg) {
 // schema, ...). The server echoes this back as X-Atlas-UI on /api/layout;
 // if an open tab's JS diverges from the server build, reload it once so
 // stale JS never renders against a mismatched API.
-const UI_VERSION = "2026-12-28.1";
+const UI_VERSION = "2026-12-28.2";
 let uiReloaded = false;
 function checkUiVersion(sv) {
   if (!sv || sv === UI_VERSION || uiReloaded) return;
@@ -545,6 +554,35 @@ function drawCard(c) {
       stat(g, c.x + pad, ty, innerW, `R ${d.readMBs ?? 0} MB/s · W ${d.writeMBs ?? 0} MB/s${d.tempC != null ? " · " + d.tempC + "°C" : ""}`);
       g.setAttribute("opacity", (d.readMBs || d.writeMBs || d.holdsModel) ? 1 : 0.6);
     }
+  } else if (c.kind === "net") {
+    // v0.6.4 task 5: physical ethernet + wireless interfaces, live sysfs counters.
+    const ifaces = snap.network ?? [];
+    title(g, c.x + pad, ty, `Network · ${ifaces.length} interface${ifaces.length === 1 ? "" : "s"}`);
+    sub(g, c.x + pad, ty + 18, "ethernet + wireless · live sysfs counters");
+    ty += 34;
+    for (const n of ifaces) {
+      const up = n.state === "up" && n.carrier;
+      label(g, c.x + pad, ty + 10, `${n.type === "wifi" ? "wifi" : "eth"} · ${n.name}`);
+      const link = n.speedMbps != null
+        ? ` · ${n.speedMbps >= 1000 ? (n.speedMbps / 1000) + " Gb" : n.speedMbps + " Mb"} link`
+        : "";
+      const right = el("text", { x: c.x + pad + innerW, y: ty + 10, "text-anchor": "end", class: "stat-line" }, g);
+      right.textContent = `${up ? "up" : n.state} · ↓ ${fmtRate(n.rxMBs)} · ↑ ${fmtRate(n.txMBs)}${link}`;
+      tip(right, `${n.name} (${n.type})\nstate ${n.state}${n.carrier ? " · carrier" : " · no carrier"}\nMAC ${n.mac ?? "—"}\ntotals ↓ ${fmtBytesHuman(n.rxBytes)} · ↑ ${fmtBytesHuman(n.txBytes)}${link}`);
+      const scaleMBs = n.speedMbps != null ? Math.max(1, n.speedMbps / 8) : 12.5;
+      bar(c.x + pad, ty + 15, innerW, 4, [{
+        frac: n.rxMBs != null ? Math.min(1, n.rxMBs / scaleMBs) : 0,
+        color: "var(--sand)", label: "rx",
+        tip: `${n.name} receive ${fmtRate(n.rxMBs)}${n.rxMBs == null ? " — awaiting first sample" : ` (bar scale ${scaleMBs.toFixed(1)} MB/s)`}`,
+      }]);
+      bar(c.x + pad, ty + 22, innerW, 4, [{
+        frac: n.txMBs != null ? Math.min(1, n.txMBs / scaleMBs) : 0,
+        color: "var(--accent)", label: "tx",
+        tip: `${n.name} transmit ${fmtRate(n.txMBs)}`,
+      }]);
+      ty += 40;
+    }
+    g.setAttribute("opacity", ifaces.some((n) => n.state === "up" && n.carrier) ? 1 : 0.6);
   }
 }
 

@@ -75,6 +75,24 @@ export interface DiskInfo {
   holdsModel: boolean;
 }
 
+export interface NetworkIfaceInfo {
+  name: string;
+  type: "eth" | "wifi";
+  /** sysfs operstate: up | down | lowerlayerdown | unknown | ... */
+  state: string;
+  carrier: boolean;
+  mac: string | null;
+  /** sysfs link speed in Mbit/s; null when down/unknown (sysfs reports -1). */
+  speedMbps: number | null;
+  /** cumulative byte counters since interface creation */
+  rxBytes: number | null;
+  txBytes: number | null;
+  /** measured rate over the collection interval; null on first sample or
+   *  counter reset (delta < 0) */
+  rxMBs: number | null;
+  txMBs: number | null;
+}
+
 export interface EngineModelInfo {
   name: string;
   sizeBytes: number | null;
@@ -181,13 +199,16 @@ export interface Snapshot {
   engines: EngineInfo[];
   /** llama-router run state: "router" = authoritative, "fallback" = direct probing. */
   router?: RouterRunState | null;
+  /** Physical ethernet/wireless interface counters (sysfs). Optional so
+   *  snapshots from older remote nodes stay valid. */
+  network?: NetworkIfaceInfo[] | null;
 }
 
 // ---- Layout engine types (pure geometry, no DOM) ----
 
 export interface CardLayout {
   id: string;
-  kind: "gpu" | "gpu-display" | "cpu" | "mem" | "disk";
+  kind: "gpu" | "gpu-display" | "cpu" | "mem" | "disk" | "net";
   x: number;
   y: number;
   w: number;

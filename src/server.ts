@@ -4,6 +4,7 @@ import { collectCpu } from "./collectors/cpu";
 import { collectMem } from "./collectors/memory";
 import { collectGpus } from "./collectors/gpu";
 import { collectDisks } from "./collectors/storage";
+import { collectNetwork } from "./collectors/network";
 import { detectEngines, getRouterRun, releasedList, seedReleased, setEngineReleased, setProbeInterval, unloadEngine } from "./collectors/engines";
 import { routerAdminAction } from "./collectors/router";
 import { demoSnapshot } from "./demo";
@@ -46,16 +47,18 @@ const EMPTY_SNAPSHOT = (demo: boolean): Snapshot => ({
 
 export async function collectSnapshot(cfg: AtlasConfig): Promise<Snapshot> {
   if (cfg.demo) return demoSnapshot();
-  const [cpu, mem, gpus, disks, engines] = await Promise.all([
+  const [cpu, mem, gpus, disks, engines, network] = await Promise.all([
     collectCpu(),
     collectMem(),
     collectGpus(cfg.gpuDisplayNames),
     collectDisks(cfg.modelDirs),
     detectEngines(cfg.engineUrls, cfg.llamaRouter),
+    // sysfs reads are synchronous and sub-millisecond; wrap for Promise.all
+    Promise.resolve(collectNetwork()),
   ]);
   // getRouterRun() reflects the detectEngines() call that just resolved:
   // "router" = /status authoritative, "fallback" = router unreachable.
-  return { ts: Date.now(), host: hostname(), demo: false, cpu, mem, gpus, disks, engines, router: getRouterRun() };
+  return { ts: Date.now(), host: hostname(), demo: false, cpu, mem, gpus, disks, engines, network, router: getRouterRun() };
 }
 
 // Theme resolution for the UI. "omarchy" and "auto" (when an Omarchy theme is

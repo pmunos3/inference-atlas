@@ -28,6 +28,9 @@ const DISP_ROW_TAIL = 19; // painted bottom below a display row's top (util bar 
 const DIMM_TILE_H = 68; // DIMM tile height — doubled from 34 (cosmetic adjustment 2)
 const MEM_DIMM_ZONE = DIMM_TILE_H + 60; // tiles + label/bar/stat/slack below them
 const MEM_STAT_ZONE = 48; // label + bar + stat + slack when there are no DIMM tiles
+const NET_ROW_H = 40; // one network interface row: label + rx/tx bars + slack
+const NET_ROW_TAIL = 20; // painted bottom below the last net row
+const NET_TRACE_BAND = 64; // reserved band above the net card for its uplink stub
 
 const TRACE_OFFSET = 5; // perpendicular separation of a link's TX/RX wire pair (px)
 
@@ -160,6 +163,18 @@ export function computeLayout(snap: Snapshot): Layout {
     cards.push({ id: "disk-0", kind: "disk", x: PAD, y: botY, w: innerW, h: DISK_ROW_H, ref: -1 });
   }
 
+  // --- net row: one wide card, one row per physical interface --------------
+  // Sits below the disk row with NET_TRACE_BAND of clear space above it for
+  // the uplink stub pair (the NIC is not on the CPU bus lanes).
+  const netIfaces = snap.network ?? [];
+  const netH = netIfaces.length
+    ? CARD_TITLE_H + netIfaces.length * NET_ROW_H + NET_ROW_TAIL + CARD_PADDING
+    : 0;
+  const netY = netIfaces.length ? botY + DISK_ROW_H + CARD_GAP + NET_TRACE_BAND : 0;
+  if (netIfaces.length) {
+    cards.push({ id: "net", kind: "net", x: PAD, y: netY, w: innerW, h: netH, ref: -1 });
+  }
+
   // --- traces: one TX/RX wire pair per link --------------------------------
   const cpuCard = cards.find((c) => c.id === "cpu")!;
   const memCard = cards.find((c) => c.id === "mem")!;
@@ -217,7 +232,27 @@ export function computeLayout(snap: Snapshot): Layout {
       { active: rMBs > 0.5, speed: Math.min(1, 0.15 + rMBs / 1200) }));
   });
 
+  if (netIfaces.length) {
+    // Uplink stub: TX/RX wire pair rising from the net card's top edge into
+    // the reserved band — a port indicator, not a routed lane. from/to stay
+    // cpu→net for the tooltip's data-path semantics. The base path runs
+    // card-edge → up, so tx dots (dir +1) flow away from the card (transmit)
+    // and rx dots flow back in (receive).
+    const netCard = cards.find((c) => c.id === "net")!;
+    const cx = netCard.x + 80;
+    const scaleMBs = Math.max(
+      12.5,
+      ...netIfaces.map((n) => (n.speedMbps != null ? n.speedMbps / 8 : 0)),
+    );
+    const maxTx = Math.max(0, ...netIfaces.map((n) => n.txMBs ?? 0));
+    const maxRx = Math.max(0, ...netIfaces.map((n) => n.rxMBs ?? 0));
+    traces.push(...tracePair("trace-net", "cpu", "net", "NET",
+      `M ${cx} ${netCard.y - 8} L ${cx} ${netCard.y - NET_TRACE_BAND + 10}`, "#8A8578",
+      { active: maxTx > 0.05, speed: Math.min(1, 0.15 + maxTx / scaleMBs) },
+      { active: maxRx > 0.05, speed: Math.min(1, 0.15 + maxRx / scaleMBs) }));
+  }
+
   // Model-blocks footer strip removed 2026-12-27: the per-engine strips in
   // the inference panel carry it now (drawBlockStrip in ui.html).
-  return { width: LAYOUT_W, height: botY + DISK_ROW_H + PAD, headerH: HEADER_H, cards, traces };
+  return { width: LAYOUT_W, height: Math.max(botY + DISK_ROW_H + PAD, netY + netH + PAD), headerH: HEADER_H, cards, traces };
 }

@@ -224,3 +224,28 @@ test("layout: display GPU card gets a back trace pair to the cpu", () => {
   const rxNums = rx.d.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
   expect(rxNums[rxNums.length - 1]).not.toBe(entryY);
 });
+test("layout: net card + uplink stub pair appear when the snapshot has network interfaces", () => {
+  const snap = demoSnapshot(); // demo includes wifi + eth ifaces
+  const l = computeLayout(snap);
+  const net = l.cards.find((c) => c.id === "net");
+  expect(net).toBeTruthy();
+  expect(net!.kind).toBe("net");
+  // sits below the disk row
+  const diskBottom = Math.max(...l.cards.filter((c) => c.kind === "disk").map((c) => c.y + c.h));
+  expect(net!.y).toBeGreaterThan(diskBottom);
+  // uplink stub pair: tx + rx wires, cpu→net tooltip semantics
+  const netTraces = l.traces.filter((t) => t.link === "trace-net");
+  expect(netTraces.length).toBe(2);
+  expect(netTraces[0].from).toBe("cpu");
+  expect(netTraces[0].to).toBe("net");
+  // canvas grows to contain the net row
+  expect(l.height).toBeGreaterThanOrEqual(net!.y + net!.h);
+});
+
+test("layout: no net card or stub when the snapshot has no network data", () => {
+  const snap = demoSnapshot();
+  snap.network = null;
+  const l = computeLayout(snap);
+  expect(l.cards.some((c) => c.kind === "net")).toBe(false);
+  expect(l.traces.some((t) => t.link === "trace-net")).toBe(false);
+});
