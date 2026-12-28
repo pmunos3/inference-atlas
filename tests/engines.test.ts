@@ -4,6 +4,7 @@ import {
   parseSmiVramCsv,
   parseNglFromCmdline,
   parseCtxFromCmdline,
+  parseLlamaCppTokensSec,
   parseCacheTypesFromCmdline,
   estimateKvCacheBytes,
   parseGgufBlockCount,
@@ -423,4 +424,39 @@ test("augmentRouterEngine: KV estimate rides on the model when geometry + cache 
   expect(m1.kvCacheBytes).toBe(4096 * 48 * 4 * 144);
   expect(m1.kvSource).toContain("derived");
   expect(m1.kvSource).toContain("q4_0K/q4_0V");
+});
+
+test("parseLlamaCppTokensSec: current-build gauge (llamacpp:predicted_tokens_seconds)", () => {
+  // exactly what b550's llama.cpp build emits (prefix `llamacpp:`), gauge + counters
+  const metrics = [
+    "# HELP llamacpp:predicted_tokens_seconds token decode speed",
+    "# TYPE llamacpp:predicted_tokens_seconds gauge",
+    "llamacpp:prompt_seconds_total 1.234e+01",
+    "llamacpp:predicted_tokens_seconds 39.87",
+    "llamacpp:tokens_predicted_total 4.096e+03",
+    "llamacpp:predicted_tokens_seconds_total 1.02e+02",
+  ].join("\n");
+  expect(parseLlamaCppTokensSec(metrics)).toBe(39.9);
+  // labelled series also match
+  const labelled = 'llamacpp:predicted_tokens_seconds{model="qwen4"} 12.34';
+  expect(parseLlamaCppTokensSec(labelled)).toBe(12.3);
+});
+
+test("parseLlamaCppTokensSec: legacy llama.cpp:tokens_second fallback", () => {
+  expect(parseLlamaCppTokensSec("llama.cpp:tokens_second 7.77")).toBe(7.8);
+  expect(parseLlamaCppTokensSec('llama.cpp:tokens_second{slot="0"} 7.77')).toBe(7.8);
+  // current gauge wins over legacy when both present
+  const both = "llama.cpp:tokens_second 1.0\nllamacpp:predicted_tokens_seconds 50.0";
+  expect(parseLlamaCppTokensSec(both)).toBe(50);
+});
+
+test("parseLlamaCppTokensSec: null on absent, zero, and near-miss series", () => {
+  expect(parseLlamaCppTokensSec("")).toBeNull();
+  expect(parseLlamaCppTokensSec("# nothing but comments\n# llamacpp:predicted_tokens_seconds 9.9")).toBeNull();
+  // zero gauge = no active decode -> null (phase logic treats null as idle/loaded)
+  expect(parseLlamaCppTokensSec("llamacpp:predicted_tokens_seconds 0")).toBeNull();
+  // counters must not be mistaken for the rate gauge
+  expect(parseLlamaCppTokensSec("llamacpp:tokens_predicted_total 4096\nllamacpp:predicted_tokens_seconds_total 102")).toBeNull();
+  // suffix near-miss: _total variant of the gauge name must not match bare gauge pattern
+  expect(parseLlamaCppTokensSec("llamacpp:predicted_tokens_seconds_total 250")).toBeNull();
 });

@@ -154,6 +154,38 @@ export function parseCacheTypesFromCmdline(cmdline: string | null): { k: string 
   return { k: pick("--cache-type-k"), v: pick("--cache-type-v") };
 }
 
+/**
+ * Decode rate (tok/s) from a llama.cpp Prometheus /metrics scrape.
+ *
+ * Current builds (prefix `llamacpp:`) expose the gauge
+ * `predicted_tokens_seconds` — the per-decode-cycle average since the last
+ * bucket reset — plus the counters `tokens_predicted_total` /
+ * `predicted_tokens_seconds_total`. Legacy builds exposed
+ * `llama.cpp:tokens_second`. The gauge is the only *live-rate* series a
+ * stateless scrape can read, so it is preferred; the legacy name is kept as
+ * a fallback. Labelled or bare series both match; the first finite positive
+ * value wins. Returns null when no usable series is present.
+ */
+export function parseLlamaCppTokensSec(metrics: string): number | null {
+  // Prometheus comments (# HELP / # TYPE) can contain series names — strip them
+  // so only real sample lines are considered.
+  const body = metrics
+    .split("\n")
+    .filter((l) => !l.trimStart().startsWith("#"))
+    .join("\n");
+  const patterns = [
+    /llamacpp:predicted_tokens_seconds(?:\{[^}]*\})?\s+([\d.eE+-]+)(?!\w)/g,
+    /llama\.cpp:tokens_second(?:\{[^}]*\})?\s+([\d.eE+-]+)(?!\w)/g,
+  ];
+  for (const re of patterns) {
+    for (const m of body.matchAll(re)) {
+      const v = Number(m[1]);
+      if (Number.isFinite(v) && v > 0) return Math.round(v * 10) / 10;
+    }
+  }
+  return null;
+}
+
 /** Bytes per element for the KV-cache quant types llama.cpp accepts on
  * --cache-type-k/v. q4_0 = 18B per 32-weight block (16B quants + 2B fp16
  * scale); q8_0 = 34B per block. Anything else falls back to the f16 default. */
@@ -1014,13 +1046,13 @@ async function probeLlamaCpp(base: string): Promise<EngineInfo | null> {
       kvSource: kvEst?.source ?? null,
     });
   }
-  // throughput from /metrics (prometheus) if available
+  // throughput from /metrics (prometheus) if available. Current builds emit
+  // `llamacpp:`-prefixed series: the gauge predicted_tokens_seconds is the
+  // per-decode-cycle average since the last bucket reset (a live-rate proxy);
+  // legacy builds emitted `llama.cpp:tokens_second`. Keep both, gauge first.
   let tokensSec: number | null = null;
   const metrics = await getText(`${base}/metrics`);
-  if (metrics) {
-    const m = metrics.match(/llama\.cpp:tokens_second\{[^}]*\}\s+([\d.eE+-]+)/) ?? metrics.match(/llama\.cpp:tokens_second\s+([\d.eE+-]+)/);
-    if (m) tokensSec = Math.round(Number(m[1]) * 10) / 10;
-  }
+  if (metrics) tokensSec = parseLlamaCppTokensSec(metrics);
   const phase = models.length > 0 ? (tokensSec && tokensSec > 0 ? "decode" : "loaded") : "idle";
   return { kind: "llamacpp", url: base, online: true, models, tokensSec, phase, error: null };
 }
