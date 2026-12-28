@@ -81,7 +81,21 @@ mode recolors everything from your live `colors.toml` (gpuwatch-style).
   renders as its own engine card (configured/loaded model counts, aggregate
   VRAM, per-model state with **preload**/**unload** wired to its `/admin`
   endpoints). If the router goes down, atlas falls back to direct per-backend
-  discovery and logs the fallback in the UI. See [Config](#config).
+  discovery and logs the fallback in the UI. Router ≥ 0.4.2 also scrapes
+  each *loaded* backend's Prometheus `/metrics` (counter deltas over wall
+  time) and republishes `tokens_sec` in `/status`, so tok/s badges stay
+  live for traffic that bypasses atlas's own probes — direct clients,
+  other agents, streaming sessions. See [Config](#config).
+- **Network visibility:** a Network card below the disk row lists every
+  physical ethernet and wireless interface (virtual devices like docker0,
+  tailscale0, veth* are excluded), with live ↓rx/↑tx MB/s from sysfs counter
+  deltas, link state + carrier, link speed, and cumulative totals in
+  tooltips. rx/tx bars scale to the negotiated link speed. A small TX/RX
+  uplink stub above the card lights up with measured traffic — same wire
+  language as the bus lanes.
+- **About dialog:** press `A` (or open `/#about`) for the gpuwatch-style
+  version modal: app icon, app version (baked from `package.json` at build
+  time), UI build stamp, and a direct link into the settings panel.
 - **Degrades gracefully:** missing `dmidecode`, no NVIDIA, no engine, no `lsblk`
   all render placeholders instead of crashing.
 
@@ -258,7 +272,9 @@ the binary to `/usr/bin/inference-atlas` plus the `.desktop` entry.
 | NVMe temp | `/sys/class/block/*/device/hwmon/*/temp1_input` |
 | Model residency | scan `model_dirs` for largest file → matching disk |
 | Engines | Ollama `/api/ps`, llama.cpp `/props`, vLLM `/v1/models`, LM Studio |
-| Tokens/sec | app-side probe transactions (Ollama exact eval stats; server-reported timings preferred, wall-clock fallback) |
+| Tokens/sec | app-side probe transactions (Ollama exact eval stats; server-reported timings preferred, wall-clock fallback) + router `/metrics` scrape republish (direct-bypass traffic) |
+| Network interfaces | `/sys/class/net/<if>/{operstate,carrier,speed,address,mtu}` + `statistics/{rx,tx}_bytes` deltas (physical NICs + wifi only) |
+| About dialog | app version baked from `package.json` at build time; UI build stamp from the served UI |
 | Omarchy theme | `~/.local/state/omarchy/current/theme/colors.toml` + `theme.name` |
 
 ## Tests
@@ -266,8 +282,33 @@ the binary to `/usr/bin/inference-atlas` plus the `.desktop` entry.
 `bin/test` runs `bun test tests/`: layout geometry (bounds, GPU-role grouping,
 per-disk lanes, content-driven sizing), Omarchy theme parsing (colors.toml,
 key aliases, mode detection), config parsing (scalars, multi-line arrays,
-defaults), demo snapshot shape, and live collectors asserting well-formedness
-on the real host (never specific values, so CI passes anywhere).
+defaults), demo snapshot shape, the network sysfs collector (fake-sysfs
+fixtures plus a live-tree filename guard), and live collectors asserting
+well-formedness on the real host (never specific values, so CI passes
+anywhere).
+
+## Roadmap (planned)
+
+Additional local-LLM engine families are **designed but not integrated** —
+no engine code ships yet:
+
+- **Strata** ([Niko1221/Strata](https://github.com/Niko1221/Strata), MIT) —
+  local inference engine for 125B-class MoE models (e.g. Qwen3.8-Flash-Next)
+  on consumer hardware: NVIDIA RTX 20–50 (8 GB+ per card), AMD RDNA2/3/4,
+  Intel Arc, Apple Silicon; Windows/Linux/macOS; multi-GPU via layer-split
+  pipeline parallelism; serves OpenAI- and Anthropic-compatible APIs.
+  Integration plan: a static `openai_engines` config list (engine kind
+  declared, not fingerprinted), probed via `/v1/models` plus a completion
+  smoke test, rendered as ordinary engine cards with tok/s + residency.
+- **Basalt** ([jesdga95/basalt](https://github.com/jesdga95/basalt), MIT,
+  a CUDA-first fork of Strata by Jesús Gulfo) — same integration path,
+  gated on hardware: Blackwell only (sm_120; sm_121 on DGX/RTX Spark),
+  driver R580+ and CUDA 13. Ampere-and-older hosts (e.g. RTX 30-series,
+  sm_86) cannot run it.
+
+Both entries are documentation-only until their hardware or upstream
+maturity criteria are met; the full design notes live in the project vault
+(private).
 
 ## License
 
