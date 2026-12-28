@@ -1,7 +1,7 @@
 # Maintainer: omega23gamma <omega23gamma@users.noreply.github.com>
 _pkgname=inference-atlas
 pkgname=${_pkgname}
-pkgver=0.6.3
+pkgver=0.6.4
 pkgrel=1
 pkgdesc="Live hardware + LLM inference visualization for Omarchy (Claude design language)"
 arch=('x86_64')
