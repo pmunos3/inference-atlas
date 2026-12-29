@@ -123,6 +123,7 @@
 <header>
   <h1>Inference Atlas</h1>
   <span class="subtitle" id="subtitle">connecting…</span>
+  <span class="badge" id="pause-pill" style="display:none;margin-left:0;background:var(--sand);color:#1F1E1C" title="refresh paused — scroll and read freely; press P to resume">⏸ paused · P resume</span>
   <span class="badge" id="tps-badge" style="display:none" title="measured decode rate (probe transaction)"></span>
   <div class="controls">
     <span id="nodes" style="display:none"></span>
@@ -148,7 +149,7 @@
 <div id="settings-overlay"></div>
 <div id="settings-panel">
   <h2>Settings</h2>
-  <div class="set-hint">hotkeys: S settings · A about · T theme · D demo · R release/wake · 1/2 views · [ ] nodes · E export · Esc close</div>
+  <div class="set-hint">hotkeys: S settings · A about · T theme · D demo · R release/wake · P pause · 1/2 views · [ ] nodes · E export · Esc close</div>
   <div class="set-row"><label for="set-theme">theme</label>
     <select id="set-theme"><option value="claude">claude</option><option value="omarchy">omarchy</option><option value="dark">dark</option><option value="auto">auto</option></select></div>
   <div class="set-row"><label for="set-demo">demo mode</label><input type="checkbox" id="set-demo" style="flex:0 0 auto;width:16px"></div>
@@ -293,7 +294,7 @@ function showNodeError(msg) {
 // schema, ...). The server echoes this back as X-Atlas-UI on /api/layout;
 // if an open tab's JS diverges from the server build, reload it once so
 // stale JS never renders against a mismatched API.
-const UI_VERSION = "2026-12-28.5";
+const UI_VERSION = "2026-12-28.6";
 let uiReloaded = false;
 function checkUiVersion(sv) {
   if (!sv || sv === UI_VERSION || uiReloaded) return;
@@ -382,9 +383,9 @@ function animateParticles() {
     pt.node.setAttribute("cx", pos.x);
     pt.node.setAttribute("cy", pos.y);
   }
-  requestAnimationFrame(animateParticles);
+  // tracked self-scheduling so pause can cancel the pending frame (A2)
+  particleRAF = paused ? 0 : requestAnimationFrame(animateParticles);
 }
-requestAnimationFrame(animateParticles);
 
 function bar(x, y, w, h, segments) {
   const g = el("g", {}, svg);
@@ -1142,6 +1143,7 @@ document.addEventListener("keydown", (ev) => {
   if (k === "s" || k === ",") openSettings();
   else if (k === "t") document.getElementById("btn-theme").click();
   else if (k === "d") document.getElementById("btn-demo").click();
+  else if (k === "p") setPaused(!paused);
   else if (k === "1") setView("layout");
   else if (k === "2") setView("inference");
   else if (k === "e") document.getElementById("btn-export").click();
@@ -1155,7 +1157,34 @@ document.addEventListener("keydown", (ev) => {
   else if (k === "[" || k === "]") cycleNode(k === "[" ? -1 : 1);
 });
 
-setInterval(refresh, 1000);
+// ---- pause (v0.6.5 A2 interim) -----------------------------------------
+// The 1 Hz refresh rebuilds svg.innerHTML wholesale; while it runs, the
+// node under the cursor (hover target, selection anchor, wheel context)
+// is replaced every second — the gpuwatch #3 scroll-jump pattern. Interim
+// fix: `p` freezes the refresh chain + particle rAF so the page can be
+// scrolled and read in peace (native scrolling needs no CSS help —
+// nothing is rebuilt while paused). In-place DOM updates = tracked
+// follow-up. Node-status polling (5 s) keeps running: it never touches
+// the SVG, and one-shot post-action refreshes still give click feedback.
+let paused = false;
+let refreshTimer = 0;
+let particleRAF = 0;
+function startLoops() {
+  if (!refreshTimer) refreshTimer = setInterval(refresh, 1000);
+  if (!particleRAF) particleRAF = requestAnimationFrame(animateParticles);
+}
+function stopLoops() {
+  if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = 0; }
+  if (particleRAF) { cancelAnimationFrame(particleRAF); particleRAF = 0; }
+}
+function setPaused(v) {
+  if (paused === v) return;
+  paused = v;
+  document.getElementById("pause-pill").style.display = v ? "" : "none";
+  if (v) stopLoops();
+  else { startLoops(); refresh(); }
+}
+startLoops();
 // deep link: /#about opens the about popup on load (also used for headless verification)
 if (location.hash === "#about") openAbout();
 </script>
