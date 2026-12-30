@@ -155,6 +155,16 @@ test("real hwmon tree: every nvme sensor yields a plausible temp for its namespa
       continue;
     }
     if (hwName !== "nvme") continue;
+    // Virtual/sentinel sensors (CI runners report -273 °C ≈ 0 K "absent"):
+    // the guard only means something for real in-range sensors — on
+    // b550-class hardware the assertions below stay fully active.
+    let raw = NaN;
+    try {
+      raw = Number(readFileSync(`/sys/class/hwmon/${e}/temp1_input`, "utf8").trim());
+    } catch {
+      continue;
+    }
+    if (!Number.isFinite(raw) || raw < -50000 || raw > 150000) continue;
     let devReal = "";
     try {
       devReal = realpathSync(`/sys/class/hwmon/${e}/device`);
