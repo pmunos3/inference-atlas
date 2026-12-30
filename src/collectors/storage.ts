@@ -1,6 +1,6 @@
 // Storage collector: lsblk + /sys/block stats + model-file detection.
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type { DiskInfo } from "../types";
 
@@ -60,19 +60,74 @@ function lsblkRows(): LsblkRow[] {
   }
 }
 
-function ioStats(sysName: string): { rSector: number; wSector: number } | null {
+const DEFAULT_BLOCK_ROOT = "/sys/block";
+const DEFAULT_CLASS_BLOCK_ROOT = "/sys/class/block";
+const DEFAULT_HWMON_ROOT = "/sys/class/hwmon";
+
+/** Read sector counters for one block device. Roots injectable for tests.
+ *  /sys/block/X/stat mirrors /proc/diskstats (0-indexed):
+ *    f[0] = reads completed (OP COUNT),  f[2] = sectors read,
+ *    f[6] = sectors written,             f[8] = I/Os in progress (gauge).
+ *  v0.6.6 fix: was f[0]/f[8] — op count + gauge made writeMBs ~0 always and
+ *  undercounted readMBs by sectors-per-op (proven with 200 MiB O_DIRECT delta
+ *  test on nvme0n1, 2026-12-29: f[2]/f[6] track data volume exactly). */
+export function ioStats(sysName: string, blockRoot: string = DEFAULT_BLOCK_ROOT): { rSector: number; wSector: number } | null {
   try {
-    const f = readFileSync(`/sys/block/${sysName}/stat`, "utf8").trim().split(/\s+/);
-    return { rSector: Number(f[0]), wSector: Number(f[8]) };
+    const f = readFileSync(`${blockRoot}/${sysName}/stat`, "utf8").trim().split(/\s+/);
+    if (f.length < 7) return null;
+    const rSector = Number(f[2]);
+    const wSector = Number(f[6]);
+    if (!Number.isFinite(rSector) || !Number.isFinite(wSector)) return null;
+    return { rSector, wSector };
   } catch {
     return null;
   }
 }
 
-function nvmeTempMbSys(name: string): number | null {
-  // NVMe composite temperature via hwmon symlink
+/** Sector delta -> MB/s (512 B sectors, 1e6 B/MB, 0.1 precision, clamped >= 0). */
+export function sectorDeltaMBs(prevSectors: number, curSectors: number, dtMs: number): number | null {
+  if (!(dtMs > 0)) return null;
+  const delta = curSectors - prevSectors;
+  if (!Number.isFinite(delta)) return null;
+  if (delta < 0) return 0; // counter reset: this tick reads 0, baseline re-seeds
+  return Math.round(((delta * 512) / (dtMs / 1000) / 1e6) * 10) / 10;
+}
+
+/** NVMe composite temp via /sys/class/hwmon: name=="nvme" entries only, mapped
+ *  controller -> namespace (the hwmon `device` symlink resolves to
+ *  .../nvme/nvmeX, so it serves every namespace nvmeXnY of that controller).
+ *  temp1_input is milli-°C. This fleet exposes NO block-device hwmon dirs —
+ *  the class-hwmon path is the only one that works here (v0.6.6 Bug 2). */
+export function nvmeTempHwmonC(name: string, hwmonRoot: string = DEFAULT_HWMON_ROOT): number | null {
+  const m = /^nvme(\d+)n\d+$/.exec(name);
+  if (!m) return null;
+  const controller = `nvme${m[1]}`;
   try {
-    const p = `/sys/class/block/${name}/device/hwmon`;
+    for (const hw of readdirSync(hwmonRoot)) {
+      const dir = path.join(hwmonRoot, hw);
+      let hwName = "";
+      try { hwName = readFileSync(path.join(dir, "name"), "utf8").trim(); } catch { continue; }
+      if (hwName !== "nvme") continue;
+      let devReal = "";
+      try { devReal = realpathSync(path.join(dir, "device")); } catch { continue; }
+      if (path.basename(devReal) !== controller) continue;
+      const t = path.join(dir, "temp1_input");
+      if (!existsSync(t)) continue;
+      const v = Number(readFileSync(t, "utf8").trim());
+      if (Number.isFinite(v)) return Math.round(v / 1000);
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function nvmeTempC(name: string, hwmonRoot: string = DEFAULT_HWMON_ROOT, classBlockRoot: string = DEFAULT_CLASS_BLOCK_ROOT): number | null {
+  const viaClass = nvmeTempHwmonC(name, hwmonRoot);
+  if (viaClass !== null) return viaClass;
+  // Fallback for hardware that does expose hwmon under the block device.
+  try {
+    const p = `${classBlockRoot}/${name}/device/hwmon`;
     if (!existsSync(p)) return null;
     for (const hw of readdirSync(p)) {
       const t = `${p}/${hw}/temp1_input`;
@@ -177,11 +232,13 @@ export async function collectDisks(modelDirs: string[]): Promise<DiskInfo[]> {
     let writeMBs: number | null = null;
     const prev = prevIo.get(sysName);
     if (io && prev && now > prev.at) {
-      const dt = (now - prev.at) / 1000;
-      readMBs = Math.max(0, Math.round(((io.rSector - prev.rSector) * 512 / dt) / 1e6 * 10) / 10);
-      writeMBs = Math.max(0, Math.round(((io.wSector - prev.wSector) * 512 / dt) / 1e6 * 10) / 10);
+      const dtMs = now - prev.at;
+      readMBs = sectorDeltaMBs(prev.rSector, io.rSector, dtMs);
+      writeMBs = sectorDeltaMBs(prev.wSector, io.wSector, dtMs);
     }
-    prevIo.set(sysName, { at: now, ...io! });
+    // v0.6.6: null guard — the old unconditional `...io!` spread left
+    // undefined baselines when a stat read failed, yielding NaN rates next tick.
+    if (io) prevIo.set(sysName, { at: now, ...io });
     const mount = row.mountpoint || null;
     out.push({
       name: sysName,
@@ -192,7 +249,7 @@ export async function collectDisks(modelDirs: string[]): Promise<DiskInfo[]> {
       usedBytes: mount ? usedBytes(mount) : null,
       readMBs,
       writeMBs,
-      tempC: sysName.startsWith("nvme") ? nvmeTempMbSys(sysName) : null,
+      tempC: sysName.startsWith("nvme") ? nvmeTempC(sysName) : null,
       holdsModel: holds.has(sysName),
     });
   }
